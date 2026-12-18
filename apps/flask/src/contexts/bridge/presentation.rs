@@ -1,5 +1,6 @@
 //! Indicador de conexão com o VS Code (SPEC-0001 seção de interface).
 use super::application::{BridgeStatus, BridgeVersionIssue};
+use crate::shared_kernel::theme;
 use eframe::egui;
 
 pub const CONNECTED: &str = "VS Code conectado";
@@ -20,18 +21,18 @@ pub fn labels(status: &BridgeStatus) -> (&'static str, Option<&'static str>, Opt
 
 pub fn show(ui: &mut egui::Ui, status: &BridgeStatus) {
     let (main, install, issue) = labels(status);
-    let color = if status.connected() { egui::Color32::LIGHT_GREEN } else { egui::Color32::GRAY };
-    ui.horizontal(|ui| {
-        ui.colored_label(color, "●");
-        let r = ui.label(main);
+    ui.horizontal_centered(|ui| {
+        theme::dot(ui, if status.connected() { theme::GREEN } else { theme::RED });
+        let r = ui.label(theme::muted(main).color(if status.connected() { theme::TEXT_SOFT } else { theme::RED }));
         if status.connected() {
             r.on_hover_text(status.links.iter().map(|l| l.workspace_folders.join(", ")).collect::<Vec<_>>().join("\n"));
         }
         if let Some(t) = install {
-            ui.weak(t);
+            ui.label(theme::muted(t));
         }
         if let Some(t) = issue {
-            ui.colored_label(egui::Color32::YELLOW, t);
+            ui.add(theme::Icon::Alert.image(13.0, theme::WARN));
+            ui.label(theme::muted(t).color(theme::WARN));
         }
     });
 }

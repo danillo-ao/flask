@@ -11,7 +11,7 @@ use crate::contexts::network::presentation::NetworkPanel;
 use crate::contexts::session::application::{SessionService, VmChannels};
 use crate::contexts::session::infrastructure::VmServiceGatewayImpl;
 use crate::contexts::session::presentation as session_ui;
-use crate::shared_kernel::EventBus;
+use crate::shared_kernel::{EventBus, theme};
 use eframe::egui;
 use std::sync::Arc;
 use std::time::Duration;
@@ -62,23 +62,63 @@ struct FlaskApp {
     network: NetworkPanel,
 }
 
+impl Tab {
+    const ALL: [(Tab, &'static str); 2] = [(Tab::Console, "Console"), (Tab::Network, "Network")];
+}
+
 impl eframe::App for FlaskApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(REPAINT_EVERY); // read models are polled; no per-change plumbing
         let snap = self.svc.sessions.current();
-        egui::TopBottomPanel::bottom("bridge").show(ctx, |ui| bridge_ui::show(ui, &self.svc.bridge.current()));
-        egui::SidePanel::left("sessions").default_width(260.0).show(ctx, |ui| match session_ui::show(ui, &snap) {
-            Some(session_ui::SidebarAction::Select(id)) => self.svc.sessions.select(&id),
-            Some(session_ui::SidebarAction::Remove(id)) => self.svc.sessions.remove(&id),
-            None => {}
-        });
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::Console, "Console");
-                ui.selectable_value(&mut self.tab, Tab::Network, "Network");
+        egui::TopBottomPanel::bottom("bridge")
+            .exact_height(theme::STATUS_BAR_HEIGHT)
+            .frame(theme::bar(theme::SIDEBAR, egui::Margin::symmetric(16, 0)))
+            .show(ctx, |ui| bridge_ui::show(ui, &self.svc.bridge.current()));
+        egui::SidePanel::left("sessions")
+            .default_width(240.0)
+            .frame(theme::bar(theme::SIDEBAR, egui::Margin::symmetric(8, 12)))
+            .show(ctx, |ui| {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    ui.label(egui::RichText::new("flask").size(17.0).strong());
+                });
+                ui.add_space(10.0);
+                for (tab, label) in Tab::ALL {
+                    let icon = if tab == Tab::Console { theme::Icon::Terminal } else { theme::Icon::Network };
+                    if theme::nav_item(ui, icon, label, self.tab == tab) {
+                        self.tab = tab;
+                    }
+                }
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    ui.label(theme::muted("Apps"));
+                });
+                match session_ui::show(ui, &snap) {
+                    Some(session_ui::SidebarAction::Select(id)) => self.svc.sessions.select(&id),
+                    Some(session_ui::SidebarAction::Remove(id)) => self.svc.sessions.remove(&id),
+                    None => {}
+                }
             });
-            ui.separator();
+        let title = Tab::ALL.iter().find(|(t, _)| *t == self.tab).map_or("", |(_, l)| l);
+        egui::TopBottomPanel::top("title")
+            .exact_height(theme::TOP_BAR_HEIGHT)
+            .frame(theme::bar(theme::SURFACE, egui::Margin::symmetric(16, 0)))
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(egui::RichText::new(title).size(15.0).strong());
+                    if let Some(s) = snap.sessions.iter().find(|s| snap.active_id.as_ref() == Some(&s.id)) {
+                        theme::tag(ui, &s.name, theme::TEXT_SOFT);
+                    }
+                });
+            });
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ctx, |ui| {
             let id = snap.active_id.as_ref();
+            if id.is_none() {
+                theme::empty_card(ui, "Nenhum app Flutter em execução", session_ui::EMPTY_STATE);
+                return;
+            }
             match self.tab {
                 Tab::Console => self.console.show(ui, &self.svc.console, id),
                 Tab::Network => self.network.show(ui, &self.svc.network, id),
@@ -113,7 +153,7 @@ pub fn run() -> eframe::Result {
         "Flask",
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            theme::apply(&cc.egui_ctx);
             Ok(Box::new(FlaskApp {
                 svc,
                 rt,

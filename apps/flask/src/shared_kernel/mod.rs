@@ -1,4 +1,6 @@
 //! Tipos que todos os contextos compartilham. Nenhuma regra de negócio aqui.
+pub mod theme;
+
 use std::any::Any;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
