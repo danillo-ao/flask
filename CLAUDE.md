@@ -14,9 +14,9 @@ Este arquivo vale para qualquer agente de IA (Claude Code, Codex, Copilot etc.).
 ## 2. Arquitetura
 
 - Clean Architecture + DDD, organizada por bounded context: `contexts/<contexto>/{domain,application,infrastructure,presentation}`. Detalhes em [docs/architecture/clean-architecture.md](docs/architecture/clean-architecture.md).
-- A camada `domain` é Dart puro: sem `package:flutter`, sem `dart:io`, sem `package:vm_service`, sem nenhum pacote externo.
-- Um contexto só enxerga outro pelo arquivo `public.dart` dele (eventos publicados e DTOs de consulta). Nunca importe `domain/` ou `infrastructure/` de outro contexto.
-- Tipos do `package:vm_service` e da API do VS Code param na camada `infrastructure` (anticorruption layer). Converta para tipos do domínio na fronteira.
+- A camada `domain` é Rust puro: só `std` e tipos do `shared_kernel`. Sem `tokio`, sem `eframe`, sem I/O, sem relógio do sistema. (`serde_json`, `regex` e `url` são tolerados no domínio apenas onde a regra é sobre texto; nunca para I/O.)
+- Um contexto só enxerga outro pelo arquivo `public.rs` dele (eventos publicados e DTOs de consulta). Nunca importe `domain`, `application` ou `infrastructure` de outro contexto.
+- O protocolo JSON-RPC do VM Service e a API do VS Code ficam na camada `infrastructure` (anticorruption layer). Converta para tipos do domínio na fronteira.
 - Use os nomes do [glossário](docs/domain/ubiquitous-language.md). Termo novo entra primeiro no glossário, via spec.
 
 ## 3. Invariantes do produto que nenhum código pode violar
@@ -30,10 +30,10 @@ Este arquivo vale para qualquer agente de IA (Claude Code, Codex, Copilot etc.).
 ## 4. Testes
 
 - Todo critério de aceite (`CA-xx`) de uma spec tem pelo menos um teste cujo nome cita o id: `SPEC-0004 CA-03: ...`.
-- Domínio: testes unitários puros. Aplicação: testes com fakes das portas. Infraestrutura: testes de integração contra `fixtures/sample_app` rodando de verdade.
+- Domínio: testes unitários puros (`#[cfg(test)]`). Aplicação e infraestrutura: testes de integração em `apps/flask/tests/` contra um VM Service falso em processo e contra a bridge com WebSocket real. Verificação contra `fixtures/sample_app` rodando de verdade é manual (ver `docs/process/conventions.md`).
 - Convenções completas em [docs/process/conventions.md](docs/process/conventions.md).
 
 ## 5. Idioma
 
 - Documentação, specs, ADRs e mensagens de commit: português do Brasil.
-- Código (identificadores, comentários no código): inglês. O glossário mapeia cada termo para o nome usado no código.
+- Código Rust e TypeScript (identificadores, comentários no código): inglês. O glossário mapeia cada termo para o nome usado no código.

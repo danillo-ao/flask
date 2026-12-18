@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:developer' as developer;
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 
@@ -19,6 +21,33 @@ void flaskLayoutError() => FlutterError.reportError(
     ),
   ),
 );
+
+// HTTP hooks for SPEC-0004: plain dart:io requests, fired on demand.
+Future<void> flaskHttpGet(String url) async {
+  final client = HttpClient();
+  try {
+    final r = await (await client.getUrl(Uri.parse(url))).close();
+    await r.drain<void>();
+  } on Object {
+    // the failed transaction is what the profiler records
+  } finally {
+    client.close();
+  }
+}
+
+Future<void> flaskHttpPost(String url, String json) async {
+  final client = HttpClient();
+  try {
+    final req = await client.postUrl(Uri.parse(url));
+    req.headers.contentType = ContentType.json;
+    req.add(utf8.encode(json));
+    await (await req.close()).drain<void>();
+  } on Object {
+    // see flaskHttpGet
+  } finally {
+    client.close();
+  }
+}
 
 class SampleApp extends StatelessWidget {
   const SampleApp({super.key});

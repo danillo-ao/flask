@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Status | Proposta |
+| Status | Substituída por ADR-0007 |
 | Data | 2026-12-18 |
 | Substitui | — |
 
