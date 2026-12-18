@@ -6,6 +6,7 @@ import 'package:vm_service/vm_service.dart' as vm;
 
 import '../../../shared_kernel/domain/isolate_ref.dart';
 import '../application/ports/vm_service_gateway.dart';
+import '../application/read_models/vm_channel.dart';
 import 'forbidden_methods_guard.dart';
 
 /// One VM Service connection per session, shared by all tools.
@@ -102,6 +103,36 @@ final class VmServiceClient implements VmServiceConnection {
       debugServiceExtensions:
           isolate.extensionRPCs?.contains('ext.flutter.debugPaint') ?? false,
     );
+  }
+
+  @override
+  Future<void> listenStream(String stream) async {
+    try {
+      await _service.streamListen(stream);
+    } on vm.RPCError catch (e) {
+      if (e.code != vm.RPCErrorKind.kStreamAlreadySubscribed.code) rethrow;
+    }
+  }
+
+  @override
+  Stream<Map<String, Object?>> streamEvents(String stream) =>
+      _service.onEvent(stream).map((e) => e.json ?? const {});
+
+  @override
+  Future<Map<String, Object?>> call(
+    String method, [
+    Map<String, Object?> params = const {},
+  ]) async {
+    try {
+      final r = await _service.callMethod(method, args: params);
+      return r.json ?? const {};
+    } on vm.RPCError catch (e) {
+      throw VmCallException(
+        code: e.code,
+        message: e.message,
+        details: e.details,
+      );
+    }
   }
 
   @override
