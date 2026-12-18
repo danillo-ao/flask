@@ -1,0 +1,4 @@
+tags:
+  integration:
+    # Needs a running fixtures/sample_app (macOS display + Xcode).
+    timeout: 5m
