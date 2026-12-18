@@ -1,0 +1,18 @@
+# Architecture Decision Records
+
+ADRs registram decisões de arquitetura com contexto, alternativas e consequências. Seguem a mesma regra das specs: **depois de mescladas na `main`, só o status muda.** Rever uma decisão é escrever uma ADR nova com `Substitui: ADR-NNNN` e mudar o status da antiga para `Substituída por ADR-NNNN`.
+
+Status possíveis: `Proposta`, `Aceita`, `Rejeitada`, `Substituída por ADR-NNNN`.
+
+Formato do arquivo: `docs/adr/NNNN-slug.md`, com as seções Contexto, Decisão, Alternativas consideradas e Consequências.
+
+## Índice
+
+| ADR | Título | Status |
+|---|---|---|
+| [0001](0001-spec-driven-development-com-specs-imutaveis.md) | Spec Driven Development com specs imutáveis | Proposta |
+| [0002](0002-stack-flutter-macos-e-extensao-typescript.md) | App em Flutter para macOS e extensão do VS Code em TypeScript | Proposta |
+| [0003](0003-descoberta-da-sessao-via-dap.md) | Descoberta da sessão observando o DAP da extensão Dart | Proposta |
+| [0004](0004-bridge-local-websocket-json-rpc.md) | Bridge local por WebSocket com JSON-RPC 2.0 e arquivo de descoberta | Proposta |
+| [0005](0005-distribuicao-sem-app-sandbox.md) | Distribuição fora da Mac App Store, sem App Sandbox | Proposta |
+| [0006](0006-clean-architecture-por-bounded-context.md) | Clean Architecture organizada por bounded context | Proposta |
