@@ -1,0 +1,25 @@
+{
+  "name": "flask-bridge",
+  "displayName": "Flask Bridge",
+  "description": "Informa ao Flask as sessões de debug Dart do VS Code (SPEC-0001).",
+  "version": "0.1.0",
+  "private": true,
+  "engines": { "vscode": "^1.90.0" },
+  "main": "./out/extension.js",
+  "activationEvents": ["onDebugResolve:dart", "onStartupFinished"],
+  "contributes": {
+    "commands": [{ "command": "flaskBridge.reconnect", "title": "Flask Bridge: reconectar" }]
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": { "ws": "^8.18.0" },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.90.0",
+    "@types/ws": "^8.5.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}
