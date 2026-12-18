@@ -33,13 +33,13 @@ flowchart TB
 
 | Componente | Responsabilidade | Tecnologia |
 |---|---|---|
-| **Flask.app** | Interface, modelo de domínio, conexão com o VM Service, servidor da bridge | Flutter (Dart), macOS |
+| **Flask.app** | Interface, modelo de domínio, conexão com o VM Service, servidor da bridge | Rust (`tokio` + `egui`), macOS |
 | **Flask Bridge** | Observar sessões de debug Dart no VS Code e repassá-las ao Flask; executar comandos de IDE pedidos pelo Flask | Extensão VS Code (TypeScript) |
 | **Dart-Code** | Extensão oficial que inicia o app e fala DAP com o debug adapter | Terceiro, não modificado |
 | **DDS** | Multiplexa clientes do VM Service. Permite que VS Code, DevTools e Flask fiquem conectados ao mesmo tempo | Parte do SDK Dart |
 | **App Flutter** | O processo inspecionado | Do usuário, não modificado |
 
-Decisões que fundamentam este desenho: [ADR-0002](../adr/0002-stack-flutter-macos-e-extensao-typescript.md), [ADR-0003](../adr/0003-descoberta-da-sessao-via-dap.md), [ADR-0004](../adr/0004-bridge-local-websocket-json-rpc.md), [ADR-0005](../adr/0005-distribuicao-sem-app-sandbox.md).
+Decisões que fundamentam este desenho: [ADR-0007](../adr/0007-flask-app-em-rust.md) (substitui o [ADR-0002](../adr/0002-stack-flutter-macos-e-extensao-typescript.md)), [ADR-0003](../adr/0003-descoberta-da-sessao-via-dap.md), [ADR-0004](../adr/0004-bridge-local-websocket-json-rpc.md), [ADR-0005](../adr/0005-distribuicao-sem-app-sandbox.md).
 
 ## Fluxo principal: do F5 à sessão conectada
 
