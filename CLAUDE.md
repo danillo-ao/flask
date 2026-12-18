@@ -36,6 +36,7 @@ Este arquivo vale para qualquer agente de IA (Claude Code, Codex, Copilot etc.).
 ## 5. Front-end
 
 - Todo ícone vem do Hugeicons, em `apps/flask/assets/icons/`, pelo enum `Icon` ([ADR-0008](docs/adr/0008-icones-hugeicons.md)). Nada de ícone desenhado à mão, emoji ou outro conjunto.
+- Todo front-end parte do artefato de referência <https://claude.ai/artifact/GhxefXVXHDMeTLC3wRMCJS#page-dcb81aee8d83> ([ADR-0010](docs/adr/0010-artefato-de-referencia-do-front-end.md)); consulte-o antes de criar ou alterar uma tela.
 - Antes de implementar ou alterar front-end, invoque as skills `hallmark`, `ui-ux-pro-max:ui-ux-pro-max`, `design-taste-frontend`, `impeccable` e `emil-design-eng` ([ADR-0009](docs/adr/0009-skills-de-design-para-front-end.md)). Cores, tipografia e componentes ficam em `shared_kernel/theme.rs`.
 
 ## 6. Idioma
