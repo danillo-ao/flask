@@ -13,9 +13,9 @@ Este índice **não** é imutável: atualize-o no mesmo PR que cria uma spec ou 
 
 | Spec | Título | Contexto | Status | Depende de | Alterada por |
 |---|---|---|---|---|---|
-| [SPEC-0001](SPEC-0001-ide-bridge.md) | Bridge entre VS Code e Flask | Bridge | Em implementação | — | — |
-| [SPEC-0002](SPEC-0002-debug-session-attachment.md) | Anexação à sessão de debug | Session | Proposta | 0001 | — |
-| [SPEC-0003](SPEC-0003-debug-console.md) | Debug console | Console | Proposta | 0002 | — |
+| [SPEC-0001](SPEC-0001-ide-bridge.md) | Bridge entre VS Code e Flask | Bridge | Implementada | — | — |
+| [SPEC-0002](SPEC-0002-debug-session-attachment.md) | Anexação à sessão de debug | Session | Implementada | 0001 | — |
+| [SPEC-0003](SPEC-0003-debug-console.md) | Debug console | Console | Implementada | 0002 | — |
 | [SPEC-0004](SPEC-0004-network-inspector.md) | Inspetor de network | Network | Proposta | 0002 | — |
 | [SPEC-0005](SPEC-0005-cpu-profiler.md) | CPU profiler | CPU Profiler | Proposta | 0002 | — |
 | [SPEC-0006](SPEC-0006-memory-monitor.md) | Monitor de memória | Memory | Proposta | 0002 | — |

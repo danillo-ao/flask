@@ -11,6 +11,7 @@ import '../domain/model/debug_session.dart';
 import '../domain/model/vm_service_uri.dart';
 import 'ports/vm_service_gateway.dart';
 import 'read_models/session_view.dart';
+import 'read_models/vm_channel.dart';
 
 const maxRetainedDisconnected = 10;
 
@@ -25,7 +26,7 @@ typedef _Ready = (VmServiceConnection, VmHandshake, VmIsolateProbe);
 
 /// Owns every [DebugSession]: reacts to the bridge events, runs the handshake
 /// through [VmServiceGateway] and keeps the isolate list current.
-class SessionService implements SessionsQuery, SessionCommands {
+class SessionService implements SessionsQuery, SessionCommands, VmChannels {
   SessionService({
     required this._gateway,
     required this._clock,
@@ -83,6 +84,9 @@ class SessionService implements SessionsQuery, SessionCommands {
 
   @override
   Stream<SessionsSnapshot> get changes => _changes.stream;
+
+  @override
+  VmChannel? channelOf(SessionId id) => _find(id)?.connection;
 
   @override
   void select(SessionId id) {

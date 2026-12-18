@@ -60,6 +60,16 @@ class FakeConnection implements VmServiceConnection {
   Future<VmIsolateProbe> probeIsolate(String isolateId) async =>
       VmIsolateProbe(runnable: true, debugServiceExtensions: debug);
   @override
+  Future<void> listenStream(String stream) async {}
+  @override
+  Stream<Map<String, Object?>> streamEvents(String stream) =>
+      const Stream.empty();
+  @override
+  Future<Map<String, Object?>> call(
+    String method, [
+    Map<String, Object?> params = const {},
+  ]) async => const {};
+  @override
   Future<void> close() async {
     closeCalled = true;
     if (!closedCompleter.isCompleted) closedCompleter.complete();

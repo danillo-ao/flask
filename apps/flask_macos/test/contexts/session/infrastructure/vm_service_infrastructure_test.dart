@@ -4,7 +4,6 @@ library;
 // Runs fixtures/sample_app for real (`flutter run -d macos --machine`), so it
 // needs a macOS display and Xcode. Run with: flutter test --tags integration
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flask_macos/src/contexts/session/application/ports/vm_service_gateway.dart';
@@ -12,77 +11,7 @@ import 'package:flask_macos/src/contexts/session/infrastructure/forbidden_method
 import 'package:flask_macos/src/contexts/session/infrastructure/vm_service_gateway_impl.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// A running `flutter run --machine` of the fixture.
-class _RunningApp {
-  _RunningApp(this._process, this.appId, this.wsUri);
-  final Process _process;
-  final String appId;
-  final String wsUri;
-  int _id = 0;
-
-  static Future<_RunningApp> start(String mode) async {
-    final process = await Process.start('flutter', [
-      'run',
-      '-d',
-      'macos',
-      '--$mode',
-      '--machine',
-    ], workingDirectory: '../../fixtures/sample_app');
-    final ws = Completer<(String, String)>();
-    String? appId;
-    process.stdout
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen((line) {
-          if (!line.startsWith('[')) return;
-          final Object? decoded;
-          try {
-            decoded = jsonDecode(line);
-          } on FormatException {
-            return; // engine log line that merely starts with '['
-          }
-          for (final e in decoded as List<dynamic>) {
-            final event = e as Map<String, dynamic>;
-            final params = event['params'] as Map<String, dynamic>? ?? {};
-            if (event['event'] == 'app.start') {
-              appId = params['appId'] as String?;
-            }
-            if (event['event'] == 'app.debugPort' && !ws.isCompleted) {
-              ws.complete((
-                params['wsUri'] as String,
-                params['appId'] as String,
-              ));
-            }
-          }
-        });
-    process.stderr.drain<void>();
-    final (uri, id) = await ws.future.timeout(const Duration(minutes: 4));
-    return _RunningApp(process, appId ?? id, uri);
-  }
-
-  Future<void> _send(String method, Map<String, Object?> params) async {
-    _process.stdin.writeln(
-      jsonEncode([
-        {
-          'id': ++_id,
-          'method': method,
-          'params': {'appId': appId, ...params},
-        },
-      ]),
-    );
-    await _process.stdin.flush();
-  }
-
-  Future<void> restart({required bool full}) =>
-      _send('app.restart', {'fullRestart': full, 'pause': false});
-
-  Future<void> stop() async {
-    await _send('app.stop', {});
-    await _process.exitCode.timeout(const Duration(seconds: 30));
-  }
-
-  void kill() => _process.kill();
-}
+import '../../../support/running_app.dart';
 
 Future<void> _until(bool Function() cond) async {
   for (var i = 0; i < 60 && !cond(); i++) {
@@ -93,7 +22,7 @@ Future<void> _until(bool Function() cond) async {
 void main() {
   final methods = <String>[];
   late VmServiceGatewayImpl gateway;
-  _RunningApp? app;
+  RunningApp? app;
 
   setUp(() {
     methods.clear();
@@ -127,7 +56,7 @@ void main() {
   test(
     'SPEC-0002 CA-03: debug app yields debug mode and isolate main',
     () async {
-      app = await _RunningApp.start('debug');
+      app = await RunningApp.start('debug');
       final (conn, hs, probe) = await attach();
       expect(probe.runnable, isTrue);
       expect(probe.debugServiceExtensions, isTrue);
@@ -138,7 +67,7 @@ void main() {
   );
 
   test('SPEC-0002 CA-04: profile app yields profile mode', () async {
-    app = await _RunningApp.start('profile');
+    app = await RunningApp.start('profile');
     final (conn, _, probe) = await attach();
     expect(probe.debugServiceExtensions, isFalse);
     await conn.close();
@@ -147,7 +76,7 @@ void main() {
   test(
     'SPEC-0002 CA-06/07/08/10: reload, restart, stop; no control calls',
     () async {
-      app = await _RunningApp.start('debug');
+      app = await RunningApp.start('debug');
       final (conn, hs, _) = await attach();
       DateTime? closedAt;
       unawaited(conn.closed.then((_) => closedAt = DateTime.now()));
@@ -191,7 +120,7 @@ void main() {
   // This only proves the Flask side: connecting never sends control calls,
   // so it cannot resume a paused app. The pause itself stays manual.
   test('SPEC-0002 CA-11: attaching sends no execution-control call', () async {
-    app = await _RunningApp.start('debug');
+    app = await RunningApp.start('debug');
     final (conn, _, _) = await attach();
     await Future<void>.delayed(const Duration(seconds: 2));
     expectNoForbidden();

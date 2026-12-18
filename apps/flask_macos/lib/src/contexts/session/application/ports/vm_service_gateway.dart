@@ -1,4 +1,5 @@
 import '../../../../shared_kernel/domain/isolate_ref.dart';
+import '../read_models/vm_channel.dart';
 
 /// Isolate lifecycle as seen on the VM Service `Isolate` stream.
 sealed class VmIsolateEvent {
@@ -53,7 +54,7 @@ final class VmServiceConnectionException implements Exception {
 }
 
 /// One live connection to a target app. Never exposes execution control.
-abstract interface class VmServiceConnection {
+abstract interface class VmServiceConnection implements VmChannel {
   Stream<VmIsolateEvent> get isolateEvents;
 
   /// Completes when the socket closes, by the remote side or by [close].
