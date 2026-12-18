@@ -33,7 +33,12 @@ Este arquivo vale para qualquer agente de IA (Claude Code, Codex, Copilot etc.).
 - Domínio: testes unitários puros (`#[cfg(test)]`). Aplicação e infraestrutura: testes de integração em `apps/flask/tests/` contra um VM Service falso em processo e contra a bridge com WebSocket real. Verificação contra `fixtures/sample_app` rodando de verdade é manual (ver `docs/process/conventions.md`).
 - Convenções completas em [docs/process/conventions.md](docs/process/conventions.md).
 
-## 5. Idioma
+## 5. Front-end
+
+- Todo ícone vem do Hugeicons, em `apps/flask/assets/icons/`, pelo enum `Icon` ([ADR-0008](docs/adr/0008-icones-hugeicons.md)). Nada de ícone desenhado à mão, emoji ou outro conjunto.
+- Antes de implementar ou alterar front-end, invoque as skills `hallmark`, `ui-ux-pro-max:ui-ux-pro-max`, `design-taste-frontend`, `impeccable` e `emil-design-eng` ([ADR-0009](docs/adr/0009-skills-de-design-para-front-end.md)). Cores, tipografia e componentes ficam em `shared_kernel/theme.rs`.
+
+## 6. Idioma
 
 - Documentação, specs, ADRs e mensagens de commit: português do Brasil.
 - Código Rust e TypeScript (identificadores, comentários no código): inglês. O glossário mapeia cada termo para o nome usado no código.

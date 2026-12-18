@@ -17,3 +17,5 @@ Formato do arquivo: `docs/adr/NNNN-slug.md`, com as seções Contexto, Decisão,
 | [0005](0005-distribuicao-sem-app-sandbox.md) | Distribuição fora da Mac App Store, sem App Sandbox | Proposta |
 | [0006](0006-clean-architecture-por-bounded-context.md) | Clean Architecture organizada por bounded context | Proposta |
 | [0007](0007-flask-app-em-rust.md) | Flask.app em Rust | Aceita |
+| [0008](0008-icones-hugeicons.md) | Ícones do Hugeicons | Aceita |
+| [0009](0009-skills-de-design-para-front-end.md) | Skills de design obrigatórias no front-end | Aceita |
