@@ -17,8 +17,8 @@ Este índice **não** é imutável: atualize-o no mesmo PR que cria uma spec ou 
 | [SPEC-0002](SPEC-0002-debug-session-attachment.md) | Anexação à sessão de debug | Session | Implementada | 0001 | — |
 | [SPEC-0003](SPEC-0003-debug-console.md) | Debug console | Console | Implementada | 0002 | — |
 | [SPEC-0004](SPEC-0004-network-inspector.md) | Inspetor de network | Network | Implementada | 0002 | — |
-| [SPEC-0005](SPEC-0005-cpu-profiler.md) | CPU profiler | CPU Profiler | Proposta | 0002 | — |
-| [SPEC-0006](SPEC-0006-memory-monitor.md) | Monitor de memória | Memory | Proposta | 0002 | — |
+| [SPEC-0005](SPEC-0005-cpu-profiler.md) | CPU profiler | CPU Profiler | Implementada | 0002 | — |
+| [SPEC-0006](SPEC-0006-memory-monitor.md) | Monitor de memória | Memory | Implementada | 0002 | — |
 | [SPEC-0007](SPEC-0007-frame-performance.md) | Performance de frames | Performance | Proposta | 0002 | — |
 
 ## Ordem sugerida de implementação
