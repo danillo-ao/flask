@@ -14,7 +14,7 @@ use crate::contexts::memory::presentation::MemoryPanel;
 use crate::contexts::network::application::{NetworkService, POLL_INTERVAL};
 use crate::contexts::network::infrastructure::VmNetworkGateway;
 use crate::contexts::network::presentation::NetworkPanel;
-use crate::contexts::session::application::{SessionService, VmChannels};
+use crate::contexts::session::application::{SessionService, SessionsSnapshot, VmChannels};
 use crate::contexts::session::infrastructure::VmServiceGatewayImpl;
 use crate::contexts::session::presentation as session_ui;
 use crate::contexts::session::public::BuildMode;
@@ -80,83 +80,94 @@ struct FlaskApp {
 }
 
 impl Tab {
-    const ALL: [(Tab, &'static str); 4] =
-        [(Tab::Console, "Console"), (Tab::Network, "Network"), (Tab::Cpu, "CPU"), (Tab::Memory, "Memória")];
+    const ALL: [(Tab, &'static str, theme::Icon); 4] = [
+        (Tab::Console, "Debug console", theme::Icon::Terminal),
+        (Tab::Network, "Requisições", theme::Icon::Network),
+        (Tab::Cpu, "CPU", theme::Icon::Cpu),
+        (Tab::Memory, "Memória", theme::Icon::Memory),
+    ];
+}
+
+impl FlaskApp {
+    fn sidebar(&mut self, ui: &mut egui::Ui, snap: &SessionsSnapshot) {
+        egui::TopBottomPanel::bottom("apps")
+            .frame(theme::bar(theme::SIDEBAR, egui::Margin { left: 2, right: 2, top: 10, bottom: 0 }))
+            .show_separator_line(true)
+            .show_inside(ui, |ui| {
+                ui.label(theme::small("Apps"));
+                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| match session_ui::show(ui, snap) {
+                    Some(session_ui::SidebarAction::Select(id)) => self.svc.sessions.select(&id),
+                    Some(session_ui::SidebarAction::Remove(id)) => self.svc.sessions.remove(&id),
+                    None => {}
+                });
+            });
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new("flask").size(17.0).strong().color(egui::Color32::WHITE));
+            ui.label(theme::small("debug tool"));
+        });
+        ui.add_space(12.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (tab, label, icon) in Tab::ALL {
+            if theme::nav_item(ui, icon, label, self.tab == tab) {
+                self.tab = tab;
+            }
+        }
+    }
 }
 
 impl eframe::App for FlaskApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(REPAINT_EVERY); // read models are polled; no per-change plumbing
         let snap = self.svc.sessions.current();
-        egui::TopBottomPanel::bottom("bridge")
+        let bridge = self.svc.bridge.current();
+        egui::TopBottomPanel::bottom("status")
             .exact_height(theme::STATUS_BAR_HEIGHT)
             .frame(theme::bar(theme::SIDEBAR, egui::Margin::symmetric(16, 0)))
-            .show(ctx, |ui| bridge_ui::show(ui, &self.svc.bridge.current()));
-        egui::SidePanel::left("sessions")
-            .default_width(240.0)
-            .frame(theme::bar(theme::SIDEBAR, egui::Margin::symmetric(8, 12)))
             .show(ctx, |ui| {
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(10.0);
-                    ui.label(egui::RichText::new("flask").size(17.0).strong());
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 16.0;
+                    bridge_ui::show(ui, &bridge);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(theme::small(concat!("Flask ", env!("CARGO_PKG_VERSION"))));
+                    });
                 });
-                ui.add_space(10.0);
-                for (tab, label) in Tab::ALL {
-                    let icon = match tab {
-                        Tab::Console => theme::Icon::Terminal,
-                        Tab::Network => theme::Icon::Network,
-                        Tab::Cpu | Tab::Memory => theme::Icon::Play, // shortcut: no Hugeicons CPU/memory glyphs imported yet
-                    };
-                    if theme::nav_item(ui, icon, label, self.tab == tab) {
-                        self.tab = tab;
-                    }
-                }
-                ui.add_space(14.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(10.0);
-                    ui.label(theme::muted("Apps"));
-                });
-                match session_ui::show(ui, &snap) {
-                    Some(session_ui::SidebarAction::Select(id)) => self.svc.sessions.select(&id),
-                    Some(session_ui::SidebarAction::Remove(id)) => self.svc.sessions.remove(&id),
-                    None => {}
-                }
             });
-        let title = Tab::ALL.iter().find(|(t, _)| *t == self.tab).map_or("", |(_, l)| l);
+        egui::SidePanel::left("nav")
+            .exact_width(theme::SIDEBAR_WIDTH)
+            .resizable(false)
+            .frame(theme::bar(theme::SIDEBAR, egui::Margin::symmetric(8, 12)))
+            .show(ctx, |ui| self.sidebar(ui, &snap));
+        let title = Tab::ALL.iter().find(|(t, ..)| *t == self.tab).map_or("", |(_, l, _)| l);
+        let active = snap.sessions.iter().find(|s| snap.active_id.as_ref() == Some(&s.id));
         egui::TopBottomPanel::top("title")
             .exact_height(theme::TOP_BAR_HEIGHT)
             .frame(theme::bar(theme::SURFACE, egui::Margin::symmetric(16, 0)))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(egui::RichText::new(title).size(15.0).strong());
-                    if let Some(s) = snap.sessions.iter().find(|s| snap.active_id.as_ref() == Some(&s.id)) {
-                        theme::tag(ui, &s.name, theme::TEXT_SOFT);
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    ui.label(egui::RichText::new(title).size(15.0).strong().color(egui::Color32::WHITE));
+                    if let Some(s) = active {
+                        theme::tag(ui, &s.name, theme::TAG_TEXT);
                     }
                 });
             });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ctx, |ui| {
-            let id = snap.active_id.as_ref();
-            if id.is_none() {
-                theme::empty_card(ui, "Nenhum app Flutter em execução", session_ui::EMPTY_STATE);
-                return;
-            }
-            match self.tab {
-                Tab::Console => self.console.show(ui, &self.svc.console, id),
-                Tab::Network => self.network.show(ui, &self.svc.network, id),
-                Tab::Memory => {
-                    if let Some(id) = id {
-                        self.memory.show(ui, &self.svc.memory, id);
-                    }
+            let Some(id) = snap.active_id.as_ref() else {
+                if bridge.connected() || !snap.sessions.is_empty() {
+                    session_ui::empty(ui);
+                } else {
+                    bridge_ui::disconnected(ui);
                 }
+                return;
+            };
+            match self.tab {
+                Tab::Console => self.console.show(ui, &self.svc.console, Some(id)),
+                Tab::Network => self.network.show(ui, &self.svc.network, Some(id)),
+                Tab::Memory => self.memory.show(ui, &self.svc.memory, id),
                 Tab::Cpu => {
-                    let debug = snap
-                        .sessions
-                        .iter()
-                        .any(|s| snap.active_id.as_ref() == Some(&s.id) && s.build_mode == Some(BuildMode::Debug));
-                    if let Some(id) = id {
-                        self.cpu.show(ui, &self.svc.cpu, id, debug);
-                    }
+                    let debug = active.is_some_and(|s| s.build_mode == Some(BuildMode::Debug));
+                    self.cpu.show(ui, &self.svc.cpu, id, debug);
                 }
             }
         });
@@ -184,7 +195,14 @@ pub fn run() -> eframe::Result {
         }
     };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Flask").with_inner_size([1100.0, 720.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Flask")
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([960.0, 600.0])
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../../assets/app-icon.png"))
+                    .expect("bundled PNG icon"),
+            ),
         ..Default::default()
     };
     eframe::run_native(

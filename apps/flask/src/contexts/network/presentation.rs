@@ -2,6 +2,7 @@
 use super::application::{NetworkAvailability, NetworkService, StatusClass};
 use super::domain::{Headers, HttpBody, HttpTransaction, Micros, TransactionStatus, classify_body, render_body};
 use crate::shared_kernel::{SessionId, theme};
+use chrono::TimeZone;
 use eframe::egui;
 use std::sync::Arc;
 
@@ -10,7 +11,14 @@ pub const EMPTY: &str = "Aguardando requisições HTTP feitas com dart:io.";
 pub const NO_MATCH: &str = "Nenhuma requisição corresponde.";
 const UNSUPPORTED: &str = "Só aparecem requisições feitas com o HttpClient de dart:io (inclui http e dio). Clientes como cupertino_http e cronet_http, e a plataforma web, não passam por ele.";
 const METHODS: [&str; 5] = ["GET", "POST", "PUT", "DELETE", "PATCH"];
-const ROW_HEIGHT: f32 = 22.0;
+const DETAIL_TABS: [&str; 6] = [
+    "Geral",
+    "Cabeçalhos da requisição",
+    "Corpo da requisição",
+    "Cabeçalhos da resposta",
+    "Corpo da resposta",
+    "Fases",
+];
 
 pub fn format_duration(d: Option<Micros>) -> String {
     match d {
@@ -35,6 +43,11 @@ pub fn status_label(t: &HttpTransaction) -> String {
         TransactionStatus::Pending => "…".into(),
         TransactionStatus::Completed => t.status_code.map_or_else(String::new, |c| c.to_string()),
     }
+}
+
+/// Wall-clock `HH:MM:SS` of a VM timestamp (microseconds since the epoch).
+fn format_clock(us: Micros) -> String {
+    chrono::Local.timestamp_micros(us).single().map_or_else(|| "--:--:--".into(), |t| t.format("%H:%M:%S").to_string())
 }
 
 fn host_path(uri: &str) -> String {
@@ -68,6 +81,7 @@ const SLOW: Micros = 1_000_000;
 pub struct NetworkPanel {
     text: String,
     show_unsupported: bool,
+    tab: usize,
 }
 
 impl NetworkPanel {
@@ -83,114 +97,126 @@ impl NetworkPanel {
             return;
         }
         let mut filter = view.filter.clone();
-        egui::TopBottomPanel::top("net_filters")
-            .frame(theme::bar(theme::BG, egui::Margin::symmetric(16, 10)))
-            .show_separator_line(true)
-            .show_inside(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let label = if view.recording { "Pausar gravação" } else { "Retomar gravação" };
-                    let icon = if view.recording { theme::Icon::Pause } else { theme::Icon::Play };
-                    if ui.add(theme::primary_button(label, icon)).clicked() {
-                        svc.set_recording(id, !view.recording);
-                    }
-                    if theme::icon_button(ui, theme::Icon::Trash, "Limpar").clicked() {
-                        let (svc, id) = (svc.clone(), id.clone());
-                        tokio::spawn(async move { svc.clear(&id).await });
-                    }
-                    ui.add(egui::TextEdit::singleline(&mut self.text).hint_text("Filtrar URL").desired_width(180.0));
-                    filter.text.clone_from(&self.text);
-                    for m in METHODS {
-                        let on = filter.methods.contains(m);
-                        if theme::chip(ui, m, on) {
-                            if on {
-                                filter.methods.remove(m)
-                            } else {
-                                filter.methods.insert(m.to_string())
-                            };
-                        }
-                    }
-                    for c in StatusClass::ALL {
-                        let on = filter.status_classes.contains(&c);
-                        if theme::chip(ui, c.label(), on) {
-                            if on {
-                                filter.status_classes.remove(&c)
-                            } else {
-                                filter.status_classes.insert(c)
-                            };
-                        }
-                    }
-                    ui.label(theme::muted(format!("{} de {}", view.transactions.len(), view.total_count)));
-                });
+        theme::tool_bar(ui, "net_filters", |ui| {
+            let label = if view.recording { "Pausar gravação" } else { "Retomar gravação" };
+            let icon = if view.recording { theme::Icon::Pause } else { theme::Icon::Play };
+            if ui.add(theme::primary_button(label, icon)).clicked() {
+                svc.set_recording(id, !view.recording);
+            }
+            if theme::icon_button(ui, theme::Icon::Trash, "Limpar").clicked() {
+                let (svc, id) = (svc.clone(), id.clone());
+                tokio::spawn(async move { svc.clear(&id).await });
+            }
+            ui.add_space(4.0);
+            for m in METHODS {
+                let on = filter.methods.contains(m);
+                if theme::chip(ui, m, on) {
+                    if on {
+                        filter.methods.remove(m)
+                    } else {
+                        filter.methods.insert(m.to_string())
+                    };
+                }
+            }
+            for c in StatusClass::ALL {
+                let on = filter.status_classes.contains(&c);
+                if theme::chip(ui, c.label(), on) {
+                    if on {
+                        filter.status_classes.remove(&c)
+                    } else {
+                        filter.status_classes.insert(c)
+                    };
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                theme::search_field(ui, &mut self.text, "Filtrar URL", 220.0);
+                filter.text.clone_from(&self.text);
+                ui.label(theme::muted(format!("{} de {}", view.transactions.len(), view.total_count)));
             });
+        });
         if filter != view.filter {
             svc.set_filter(id, filter);
         }
         if let Some(t) = &view.selected {
-            egui::SidePanel::right("net_detail")
+            egui::TopBottomPanel::bottom("net_detail")
                 .resizable(true)
-                .default_width(380.0)
-                .frame(theme::bar(theme::SURFACE, egui::Margin::same(14)))
+                .default_height(300.0)
+                .min_height(160.0)
+                .frame(theme::bar(theme::BG, egui::Margin::ZERO))
                 .show_inside(ui, |ui| self.detail(ui, svc, id, t));
         }
         if view.transactions.is_empty() {
-            theme::empty_state(ui, if view.total_count == 0 { EMPTY } else { NO_MATCH }, "");
-            self.unsupported(ui);
+            theme::empty_state_with(
+                ui,
+                Some(theme::Icon::Network),
+                if view.total_count == 0 { EMPTY } else { NO_MATCH },
+                "",
+            );
+            ui.vertical_centered(|ui| self.unsupported(ui));
             return;
         }
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 0)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (w, h) in [(56.0, "Método"), (56.0, "Status"), (72.0, "Tempo"), (72.0, "Tamanho")] {
-                    ui.add_sized([w, 28.0], egui::Label::new(theme::muted(h)));
-                }
-                ui.label(theme::muted("URL"));
-            });
-            ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0_f32, theme::BORDER));
-            egui::ScrollArea::vertical().auto_shrink([false; 2]).show_rows(
-                ui,
-                ROW_HEIGHT,
-                view.transactions.len(),
-                |ui, range| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for t in &view.transactions[range] {
-                        let selected = view.selected.as_ref().is_some_and(|s| s.key == t.key);
-                        let fill = if selected { theme::SELECTED } else { egui::Color32::TRANSPARENT };
-                        let slow = t.duration().is_some_and(|d| d > SLOW);
-                        let r = egui::Frame::new()
-                            .fill(fill)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.add_sized(
-                                        [56.0, ROW_HEIGHT],
-                                        egui::Label::new(theme::mono(&t.method).color(method_color(&t.method))),
-                                    );
-                                    ui.add_sized(
-                                        [56.0, ROW_HEIGHT],
-                                        egui::Label::new(theme::mono(status_label(t)).color(status_color(t))),
-                                    );
-                                    let dur = theme::mono(format_duration(t.duration())).color(if slow {
-                                        theme::WARN
-                                    } else {
-                                        theme::TEXT
-                                    });
-                                    ui.add_sized([72.0, ROW_HEIGHT], egui::Label::new(dur));
-                                    ui.add_sized(
-                                        [72.0, ROW_HEIGHT],
-                                        egui::Label::new(theme::mono(format_size(t.response_size()))),
-                                    );
-                                    ui.add(egui::Label::new(theme::mono(host_path(&t.uri))).truncate());
-                                });
-                            })
-                            .response
-                            .interact(egui::Sense::click());
-                        if r.clicked() {
-                            let (svc, id, key) = (svc.clone(), id.clone(), t.key.clone());
-                            tokio::spawn(async move { svc.select(&id, Some(key)).await });
-                        }
-                    }
-                },
-            );
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
+            self.table(ui, svc, id, &view.transactions, view.selected.as_ref().map(|s| s.key.as_str()));
         });
+    }
+
+    fn table(
+        &self,
+        ui: &mut egui::Ui,
+        svc: &Arc<NetworkService>,
+        id: &SessionId,
+        rows: &[Arc<HttpTransaction>],
+        selected: Option<&str>,
+    ) {
+        use egui_extras::{Column, TableBuilder};
+        let head = |ui: &mut egui::Ui, h: &str| {
+            ui.label(theme::small(h));
+        };
+        TableBuilder::new(ui)
+            .striped(false)
+            .sense(egui::Sense::click())
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(Column::exact(64.0))
+            .column(Column::remainder().clip(true))
+            .column(Column::exact(64.0))
+            .column(Column::exact(80.0))
+            .column(Column::exact(80.0))
+            .column(Column::exact(72.0))
+            .header(32.0, |mut h| {
+                for t in ["Método", "URL", "Status", "Tamanho", "Tempo", "Hora"] {
+                    h.col(|ui| head(ui, t));
+                }
+            })
+            .body(|body| {
+                body.rows(theme::ROW_HEIGHT, rows.len(), |mut row| {
+                    let t = &rows[row.index()];
+                    row.set_selected(selected == Some(t.key.as_str()));
+                    let slow = t.duration().is_some_and(|d| d > SLOW);
+                    row.col(|ui| {
+                        ui.label(theme::mono(&t.method).color(method_color(&t.method)));
+                    });
+                    row.col(|ui| {
+                        ui.add(egui::Label::new(theme::mono(host_path(&t.uri))).truncate());
+                    });
+                    row.col(|ui| {
+                        ui.label(theme::mono(status_label(t)).color(status_color(t)));
+                    });
+                    row.col(|ui| {
+                        ui.label(theme::mono(format_size(t.response_size())));
+                    });
+                    row.col(|ui| {
+                        let color = if slow { theme::WARN } else { theme::TEXT };
+                        ui.label(theme::mono(format_duration(t.duration())).color(color));
+                    });
+                    row.col(|ui| {
+                        ui.label(theme::mono(format_clock(t.start_time)).color(theme::MUTED));
+                    });
+                    if row.response().clicked() {
+                        let (svc, id, key) = (svc.clone(), id.clone(), t.key.clone());
+                        tokio::spawn(async move { svc.select(&id, Some(key)).await });
+                    }
+                });
+            });
     }
 
     fn unsupported(&mut self, ui: &mut egui::Ui) {
@@ -202,79 +228,115 @@ impl NetworkPanel {
         }
     }
 
-    fn detail(&self, ui: &mut egui::Ui, svc: &Arc<NetworkService>, id: &SessionId, t: &HttpTransaction) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if theme::icon_button(ui, theme::Icon::Close, "Fechar").clicked() {
-                let (svc, id) = (svc.clone(), id.clone());
-                tokio::spawn(async move { svc.select(&id, None).await });
-            }
-            egui::CollapsingHeader::new("Geral").default_open(true).show(ui, |ui| {
-                ui.label(format!("URL: {}\nMétodo: {}\nStatus: {}", t.uri, t.method, status_label(t)));
-                ui.label(format!(
-                    "Duração: {}\nTamanho: {}",
-                    format_duration(t.duration()),
-                    format_size(t.response_size())
-                ));
-                if let Some(e) = &t.error {
-                    ui.colored_label(theme::RED, e);
+    fn detail(&mut self, ui: &mut egui::Ui, svc: &Arc<NetworkService>, id: &SessionId, t: &HttpTransaction) {
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 0)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(i) = theme::tabs(ui, &DETAIL_TABS, self.tab) {
+                    self.tab = i;
                 }
-                if !t.detail_loaded && t.status != TransactionStatus::Pending {
-                    ui.weak("Carregando…");
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let close = egui::Button::image(theme::Icon::Close.image(14.0, theme::TEXT_SOFT)).frame(false);
+                    if ui.add(close).on_hover_text("Fechar").clicked() {
+                        let (svc, id) = (svc.clone(), id.clone());
+                        tokio::spawn(async move { svc.select(&id, None).await });
+                    }
+                });
             });
-            headers(ui, "Cabeçalhos da requisição", Some(&t.request_headers));
-            headers(ui, "Cabeçalhos da resposta", t.response_headers.as_ref());
-            body(ui, "Corpo da requisição", t.request_body.as_ref(), Some(&t.request_headers));
-            body(ui, "Corpo da resposta", t.response_body.as_ref(), t.response_headers.as_ref());
-            egui::CollapsingHeader::new("Fases").show(ui, |ui| {
-                if t.events.is_empty() {
-                    ui.label("Sem fases registradas.");
-                }
-                for e in &t.events {
-                    ui.label(format!("+{}  {}", format_duration(Some(e.at - t.start_time)), e.name));
-                }
+        });
+        theme::header_line(ui);
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+            theme::panel().show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                egui::ScrollArea::both().auto_shrink([false; 2]).show(ui, |ui| match self.tab {
+                    0 => general(ui, t),
+                    1 => headers(ui, Some(&t.request_headers)),
+                    2 => body(ui, t.request_body.as_ref(), Some(&t.request_headers)),
+                    3 => headers(ui, t.response_headers.as_ref()),
+                    4 => body(ui, t.response_body.as_ref(), t.response_headers.as_ref()),
+                    _ => phases(ui, t),
+                });
             });
         });
     }
 }
 
-fn headers(ui: &mut egui::Ui, title: &str, h: Option<&Headers>) {
-    egui::CollapsingHeader::new(title).show(ui, |ui| match h {
-        Some(h) if !h.is_empty() => {
-            for (k, v) in h {
-                ui.label(theme::mono(format!("{k}: {}", v.join(", "))));
-            }
+fn general(ui: &mut egui::Ui, t: &HttpTransaction) {
+    egui::Grid::new("net_general").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+        let size = format_size(t.response_size());
+        let rows = [
+            ("URL", t.uri.clone()),
+            ("Método", t.method.clone()),
+            ("Status", status_label(t)),
+            ("Duração", format_duration(t.duration())),
+            ("Tamanho", size),
+            ("Hora", format_clock(t.start_time)),
+        ];
+        for (k, v) in rows {
+            ui.label(theme::muted(k));
+            ui.label(theme::mono(v));
+            ui.end_row();
         }
-        _ => {
-            ui.label("Sem cabeçalhos.");
+    });
+    if let Some(e) = &t.error {
+        ui.add_space(6.0);
+        ui.label(theme::mono(e).color(theme::RED));
+    }
+    if !t.detail_loaded && t.status != TransactionStatus::Pending {
+        ui.label(theme::muted("Carregando…"));
+    }
+}
+
+fn phases(ui: &mut egui::Ui, t: &HttpTransaction) {
+    if t.events.is_empty() {
+        ui.label(theme::muted("Sem fases registradas."));
+    }
+    egui::Grid::new("net_phases").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+        for e in &t.events {
+            ui.label(theme::mono(format!("+{}", format_duration(Some(e.at - t.start_time)))).color(theme::MUTED));
+            ui.label(theme::mono(&e.name));
+            ui.end_row();
         }
     });
 }
 
-fn body(ui: &mut egui::Ui, title: &str, b: Option<&HttpBody>, h: Option<&Headers>) {
-    egui::CollapsingHeader::new(title).show(ui, |ui| {
-        let Some(b) = b.filter(|b| b.full_length > 0) else {
-            ui.label("Sem corpo.");
-            return;
-        };
-        let kind = classify_body(h);
-        match render_body(b, kind) {
-            Some(text) => {
-                if b.truncated {
-                    ui.weak(format!(
-                        "Truncado em {} de {}.",
-                        format_size(Some(b.bytes.len())),
-                        format_size(Some(b.full_length))
-                    ));
+fn headers(ui: &mut egui::Ui, h: Option<&Headers>) {
+    match h {
+        Some(h) if !h.is_empty() => {
+            egui::Grid::new("net_headers").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                for (k, v) in h {
+                    ui.label(theme::mono(k).color(theme::BLUE));
+                    ui.label(theme::mono(v.join(", ")));
+                    ui.end_row();
                 }
-                ui.label(theme::mono(text));
-            }
-            // shortcut: no image preview (needs egui's image loaders); show the size, add a preview if asked.
-            None => {
-                ui.label(format!("Binário ({}).", format_size(Some(b.full_length))));
-            }
+            });
         }
-    });
+        _ => {
+            ui.label(theme::muted("Sem cabeçalhos."));
+        }
+    }
+}
+
+fn body(ui: &mut egui::Ui, b: Option<&HttpBody>, h: Option<&Headers>) {
+    let Some(b) = b.filter(|b| b.full_length > 0) else {
+        ui.label(theme::muted("Sem corpo."));
+        return;
+    };
+    match render_body(b, classify_body(h)) {
+        Some(text) => {
+            if b.truncated {
+                ui.label(theme::muted(format!(
+                    "Truncado em {} de {}.",
+                    format_size(Some(b.bytes.len())),
+                    format_size(Some(b.full_length))
+                )));
+            }
+            ui.label(theme::mono(text));
+        }
+        // shortcut: no image preview (needs egui's image loaders); show the size, add a preview if asked.
+        None => {
+            ui.label(theme::muted(format!("Binário ({}).", format_size(Some(b.full_length)))));
+        }
+    }
 }
 
 #[cfg(test)]

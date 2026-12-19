@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 pub const EMPTY: &str = "Nenhuma saída ainda.";
 pub const NO_MATCH: &str = "Nenhuma entrada corresponde aos filtros.";
-const ROW_HEIGHT: f32 = 18.0;
+const ROW_HEIGHT: f32 = 26.0;
 
 /// `HH:MM:SS.mmm` in local time.
 pub fn format_time(ms: i64) -> String {
@@ -24,6 +24,14 @@ fn level_color(l: LogLevel) -> egui::Color32 {
         LogLevel::Warning => theme::WARN,
         LogLevel::Info | LogLevel::Config => theme::TEXT,
         _ => theme::MUTED,
+    }
+}
+
+/// Origin tag colour: the level's, except plain info lines that keep the artifact's blue.
+fn source_color(e: &LogEntry) -> egui::Color32 {
+    match e.level {
+        LogLevel::Info | LogLevel::Config => theme::BLUE,
+        l => level_color(l),
     }
 }
 
@@ -59,44 +67,40 @@ impl ConsolePanel {
         };
         let view = svc.view(id);
         let mut filter = view.filter.clone();
-        egui::TopBottomPanel::top("console_filters")
-            .frame(theme::bar(theme::BG, egui::Margin::symmetric(16, 10)))
-            .show_separator_line(true)
-            .show_inside(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_id_salt("level").selected_text(filter.min_level.name()).show_ui(ui, |ui| {
-                        for l in LogLevel::ALL {
-                            ui.selectable_value(&mut filter.min_level, l, l.name());
-                        }
-                    });
-                    for s in LogSource::ALL {
-                        let on = filter.sources.contains(&s);
-                        if theme::chip(ui, s.name(), on) {
-                            if on {
-                                filter.sources.remove(&s)
-                            } else {
-                                filter.sources.insert(s)
-                            };
-                        }
+        theme::tool_bar(ui, "console_filters", |ui| {
+            egui::ComboBox::from_id_salt("level").selected_text(format!("Nível: {}", filter.min_level.name())).show_ui(
+                ui,
+                |ui| {
+                    for l in LogLevel::ALL {
+                        ui.selectable_value(&mut filter.min_level, l, l.name());
                     }
-                    ui.add(egui::TextEdit::singleline(&mut self.text).hint_text("Filtrar texto").desired_width(180.0));
-                    filter.text.clone_from(&self.text);
-                    if theme::icon_button(ui, theme::Icon::Trash, "Limpar").clicked() {
-                        svc.clear(id);
-                        self.selected = None;
-                    }
-                    ui.label(theme::muted(format!(
-                        "{} de {}{}",
-                        view.entries.len(),
-                        view.total_count,
-                        if view.dropped_count > 0 {
-                            format!(" ({} descartadas)", view.dropped_count)
-                        } else {
-                            String::new()
-                        }
-                    )));
-                });
+                },
+            );
+            for s in LogSource::ALL {
+                let on = filter.sources.contains(&s);
+                if theme::chip(ui, s.name(), on) {
+                    if on {
+                        filter.sources.remove(&s)
+                    } else {
+                        filter.sources.insert(s)
+                    };
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::icon_button(ui, theme::Icon::Trash, "Limpar").clicked() {
+                    svc.clear(id);
+                    self.selected = None;
+                }
+                theme::search_field(ui, &mut self.text, "Filtrar texto", 200.0);
+                filter.text.clone_from(&self.text);
+                if view.dropped_count > 0 {
+                    ui.label(
+                        theme::muted(format!("{} entradas antigas descartadas", view.dropped_count)).color(theme::WARN),
+                    );
+                }
+                ui.label(theme::muted(format!("{} de {}", view.entries.len(), view.total_count)));
             });
+        });
         if filter != view.filter {
             svc.set_filter(id, filter);
         }
@@ -108,11 +112,17 @@ impl ConsolePanel {
         if let Some(e) = &selected {
             egui::TopBottomPanel::bottom("log_detail")
                 .resizable(true)
-                .frame(theme::bar(theme::SURFACE, egui::Margin::same(12)))
+                .default_height(180.0)
+                .frame(theme::bar(theme::SURFACE, egui::Margin::symmetric(16, 12)))
                 .show_inside(ui, |ui| self.detail(ui, svc, id, e));
         }
         if view.entries.is_empty() {
-            theme::empty_state(ui, if view.total_count == 0 { EMPTY } else { NO_MATCH }, "");
+            theme::empty_state_with(
+                ui,
+                Some(theme::Icon::Terminal),
+                if view.total_count == 0 { EMPTY } else { NO_MATCH },
+                "",
+            );
             return;
         }
         egui::ScrollArea::vertical().auto_shrink([false; 2]).stick_to_bottom(true).show_rows(
@@ -127,19 +137,31 @@ impl ConsolePanel {
                     let color = level_color(e.level);
                     let r = egui::Frame::new()
                         .fill(fill)
-                        .inner_margin(egui::Margin::symmetric(16, 2))
+                        .inner_margin(egui::Margin::symmetric(16, 0))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
+                            ui.set_height(ROW_HEIGHT);
+                            ui.horizontal_centered(|ui| {
+                                ui.spacing_mut().item_spacing.x = 12.0;
                                 ui.label(theme::mono(format_time(e.timestamp)).color(theme::MUTED));
-                                ui.label(theme::mono(&e.isolate).color(theme::MUTED));
+                                ui.add_sized(
+                                    [56.0, ROW_HEIGHT],
+                                    egui::Label::new(
+                                        theme::mono(format!("[{}]", e.source.name())).color(source_color(e)),
+                                    )
+                                    .truncate(),
+                                );
+                                if e.expandable() {
+                                    ui.add(theme::Icon::ChevronRight.image(12.0, theme::MUTED));
+                                }
                                 ui.add(egui::Label::new(theme::mono(summary(e)).color(color)).truncate());
                             });
                         })
                         .response
                         .interact(egui::Sense::click());
+                    theme::row_line(ui, r.rect);
                     if r.clicked() {
-                        self.selected = Some(e.sequence);
+                        self.selected = if on { None } else { Some(e.sequence) };
                     }
                 }
             },
@@ -147,18 +169,33 @@ impl ConsolePanel {
     }
 
     fn detail(&self, ui: &mut egui::Ui, svc: &Arc<ConsoleService>, id: &SessionId, e: &LogEntry) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(theme::title("Detalhes"));
+                ui.label(theme::small(format!("{} · isolate {}", format_time(e.timestamp), e.isolate)));
+            });
+            ui.add_space(4.0);
             ui.label(theme::mono(&e.message));
             if let Some(err) = &e.error {
                 ui.label(theme::mono(err).color(theme::RED));
             }
             for f in &e.stack_trace {
-                let r = ui.add(
-                    egui::Label::new(theme::mono(&f.text).color(theme::MUTED).underline()).sense(egui::Sense::click()),
-                );
-                if f.location.is_some() && r.clicked() {
-                    svc.open_frame(id, f);
-                }
+                ui.horizontal(|ui| {
+                    if f.location.is_some() {
+                        let r = ui.add(
+                            egui::Button::image_and_text(
+                                theme::Icon::OpenExternal.image(12.0, theme::BLUE),
+                                theme::mono(&f.text).color(theme::BLUE),
+                            )
+                            .frame(false),
+                        );
+                        if r.on_hover_text("Abrir no editor").clicked() {
+                            svc.open_frame(id, f);
+                        }
+                    } else {
+                        ui.label(theme::mono(&f.text).color(theme::MUTED));
+                    }
+                });
             }
         });
     }
@@ -176,17 +213,27 @@ impl ConsolePanel {
             };
         }
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
             ui.label(theme::mono(">").color(theme::BLUE));
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut self.input)
-                    .hint_text("Avalie uma expressão Dart no app")
-                    .desired_width(f32::INFINITY),
-            );
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.input.trim().is_empty() {
-                let (svc, id, expr) = (svc.clone(), id.clone(), std::mem::take(&mut self.input));
-                tokio::spawn(async move { svc.evaluate(&id, &expr).await });
-                r.request_focus();
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                theme::tag(ui, "Enter para executar", theme::TAG_TEXT);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| self.eval_input(ui, svc, id));
+            });
         });
+    }
+
+    fn eval_input(&mut self, ui: &mut egui::Ui, svc: &Arc<ConsoleService>, id: &SessionId) {
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut self.input)
+                .hint_text("Avalie uma expressão Dart no app")
+                .font(egui::TextStyle::Monospace)
+                .frame(false)
+                .desired_width(f32::INFINITY),
+        );
+        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.input.trim().is_empty() {
+            let (svc, id, expr) = (svc.clone(), id.clone(), std::mem::take(&mut self.input));
+            tokio::spawn(async move { svc.evaluate(&id, &expr).await });
+            r.request_focus();
+        }
     }
 }

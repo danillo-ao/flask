@@ -11,7 +11,7 @@ pub const DISABLED: &str = "Profiler desligado neste app";
 pub const IDLE: &str = "Grave um intervalo para ver onde o tempo foi gasto.";
 pub const NO_SAMPLES: &str = "Nenhuma amostra. O app estava ocioso?";
 pub const DEBUG_WARNING: &str = "Tempos em modo debug não representam produção. Use profile.";
-const ROW_HEIGHT: f32 = 22.0;
+const ROW_HEIGHT: f32 = 26.0;
 const FLAME_ROW: f32 = 18.0;
 
 pub fn format_ms(us: Micros) -> String {
@@ -49,7 +49,7 @@ impl CpuPanel {
         match view.flag {
             ProfilerFlag::Checking => return theme::empty_state(ui, "Verificando o profiler…", ""),
             ProfilerFlag::Off => {
-                theme::empty_state(ui, DISABLED, "");
+                theme::empty_state_with(ui, Some(theme::Icon::Cpu), DISABLED, "");
                 ui.vertical_centered(|ui| {
                     if ui.add(theme::primary_button("Ligar profiler", theme::Icon::Play)).clicked() {
                         let (svc, id) = (svc.clone(), id.clone());
@@ -61,41 +61,38 @@ impl CpuPanel {
             ProfilerFlag::On => {}
         }
         let busy = matches!(view.state, RecordingState::Recording | RecordingState::Processing);
-        egui::TopBottomPanel::top("cpu_bar")
-            .frame(theme::bar(theme::BG, egui::Margin::symmetric(16, 10)))
-            .show_separator_line(true)
-            .show_inside(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if view.state == RecordingState::Recording {
-                        if ui.add(theme::primary_button("Parar", theme::Icon::Pause)).clicked() {
-                            let (svc, id) = (svc.clone(), id.clone());
-                            tokio::spawn(async move { svc.stop_recording(&id).await });
-                        }
-                    } else if ui.add_enabled(!busy, theme::primary_button("Gravar", theme::Icon::Play)).clicked() {
-                        svc.start_recording(id);
+        theme::tool_bar(ui, "cpu_bar", |ui| {
+            {
+                if view.state == RecordingState::Recording {
+                    if ui.add(theme::primary_button("Parar", theme::Icon::Pause)).clicked() {
+                        let (svc, id) = (svc.clone(), id.clone());
+                        tokio::spawn(async move { svc.stop_recording(&id).await });
                     }
-                    // CA-07: the selector is disabled while recording.
-                    ui.add_enabled_ui(!busy, |ui| {
-                        let mut period = view.period;
-                        egui::ComboBox::from_id_salt("cpu_period").selected_text(period.label()).show_ui(ui, |ui| {
-                            for p in SamplingPeriod::ALL {
-                                ui.selectable_value(&mut period, p, p.label());
-                            }
-                        });
-                        if period != view.period {
-                            let _ = svc.set_period(id, period);
+                } else if ui.add_enabled(!busy, theme::primary_button("Gravar", theme::Icon::Play)).clicked() {
+                    svc.start_recording(id);
+                }
+                // CA-07: the selector is disabled while recording.
+                ui.add_enabled_ui(!busy, |ui| {
+                    let mut period = view.period;
+                    egui::ComboBox::from_id_salt("cpu_period").selected_text(period.label()).show_ui(ui, |ui| {
+                        for p in SamplingPeriod::ALL {
+                            ui.selectable_value(&mut period, p, p.label());
                         }
                     });
-                    if let Some(e) = view.elapsed {
-                        ui.label(theme::mono(format_elapsed(e)));
-                    }
-                    if debug {
-                        theme::tag(ui, DEBUG_WARNING, theme::WARN);
+                    if period != view.period {
+                        let _ = svc.set_period(id, period);
                     }
                 });
-            });
+                if let Some(e) = view.elapsed {
+                    ui.label(theme::mono(format_elapsed(e)));
+                }
+                if debug {
+                    theme::tag_on(ui, DEBUG_WARNING, theme::WARN, theme::WARN_BG);
+                }
+            }
+        });
         match view.state {
-            RecordingState::Idle => theme::empty_state(ui, IDLE, ""),
+            RecordingState::Idle => theme::empty_state_with(ui, Some(theme::Icon::Cpu), IDLE, ""),
             RecordingState::Recording => theme::empty_state(ui, "Gravando…", ""),
             RecordingState::Processing => theme::empty_state(ui, "Montando perfil…", ""),
             RecordingState::Failed => {
@@ -123,26 +120,32 @@ impl CpuPanel {
             self.expanded.clear();
         }
         let mut text = search.to_string();
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 8)).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (label, which) in [
-                    ("Árvore de chamadas", ProfileTab::TopDown),
-                    ("Bottom-up", ProfileTab::BottomUp),
-                    ("Flame chart", ProfileTab::Flame),
-                ] {
-                    if theme::chip(ui, label, *tab == which) {
-                        svc.set_tab(id, which);
-                    }
+        const TABS: [(&str, ProfileTab); 3] = [
+            ("Árvore de chamadas", ProfileTab::TopDown),
+            ("Bottom-up", ProfileTab::BottomUp),
+            ("Flame chart", ProfileTab::Flame),
+        ];
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 0)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let labels = TABS.map(|(l, _)| l);
+                let current = TABS.iter().position(|(_, w)| w == tab).unwrap_or(0);
+                if let Some(i) = theme::tabs(ui, &labels, current) {
+                    svc.set_tab(id, TABS[i].1);
                 }
-                ui.add(egui::TextEdit::singleline(&mut text).hint_text("Buscar função").desired_width(180.0));
-                if let Some(f) = self.selected.and_then(|i| t.profile.functions.get(i)) {
-                    ui.label(theme::mono(&f.name));
-                    if f.location.is_some() && theme::icon_button(ui, theme::Icon::Play, "Abrir no editor").clicked() {
-                        svc.open_function(id, f);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    theme::search_field(ui, &mut text, "Buscar função", 220.0);
+                    if let Some(f) = self.selected.and_then(|i| t.profile.functions.get(i)) {
+                        if f.location.is_some()
+                            && theme::icon_button(ui, theme::Icon::OpenExternal, "Abrir no editor").clicked()
+                        {
+                            svc.open_function(id, f);
+                        }
+                        ui.add(egui::Label::new(theme::mono(&f.name)).truncate());
                     }
-                }
+                });
             });
         });
+        theme::header_line(ui);
         if text != search {
             svc.set_search(id, &text);
         }
@@ -171,10 +174,10 @@ impl CpuPanel {
         let whole = tree.root().total;
         egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 0)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                for (w, h) in [(120.0, "Total"), (120.0, "Próprio")] {
-                    ui.add_sized([w, 24.0], egui::Label::new(theme::muted(h)));
+                for (w, h) in [(140.0, "Total"), (140.0, "Próprio")] {
+                    ui.add_sized([w, 32.0], egui::Label::new(theme::small(h)));
                 }
-                ui.label(theme::muted("Função"));
+                ui.label(theme::small("Função · arquivo"));
             });
             ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0_f32, theme::BORDER));
             egui::ScrollArea::vertical().auto_shrink([false; 2]).show_rows(ui, ROW_HEIGHT, rows.len(), |ui, range| {
@@ -191,20 +194,17 @@ impl CpuPanel {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 let cell = |us| theme::mono(format!("{} {}", format_ms(us), format_percent(us, whole)));
-                                ui.add_sized([120.0, ROW_HEIGHT], egui::Label::new(cell(node.total)));
-                                ui.add_sized([120.0, ROW_HEIGHT], egui::Label::new(cell(node.self_time)));
+                                ui.add_sized([140.0, ROW_HEIGHT], egui::Label::new(cell(node.total)));
+                                ui.add_sized([140.0, ROW_HEIGHT], egui::Label::new(cell(node.self_time)));
                                 ui.add_space(depth as f32 * 14.0);
-                                let has_kids = !node.children.is_empty();
                                 let open = self.expanded.contains(&(bottom_up, n));
-                                let mark = if !has_kids {
-                                    " "
-                                } else if open {
-                                    "−"
-                                } else {
-                                    "+"
-                                };
+                                let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                                if !node.children.is_empty() {
+                                    let chevron =
+                                        if open { theme::Icon::ChevronDown } else { theme::Icon::ChevronRight };
+                                    chevron.image(12.0, theme::MUTED).paint_at(ui, rect);
+                                }
                                 let color = if hit { theme::ACCENT } else { library_color(f.library()) };
-                                ui.label(theme::mono(mark));
                                 ui.add(egui::Label::new(theme::mono(&f.name).color(color)).truncate());
                                 ui.label(theme::muted(&f.resolved_url));
                             });

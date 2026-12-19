@@ -9,11 +9,19 @@ cd "$(dirname "$0")/../.."
 version=$(cargo pkgid | sed 's/.*[#@]//')
 dist=target/dist
 app=$dist/Flask.app
-rm -rf "$dist" && mkdir -p "$app/Contents/MacOS"
+rm -rf "$dist" && mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 cargo build --release
 cp target/release/flask "$app/Contents/MacOS/flask"
 sed "s/__VERSION__/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+
+# Dock/Finder icon, built from the same PNG the window uses at runtime.
+iconset=$(mktemp -d)/Flask.iconset && mkdir -p "$iconset"
+for s in 16 32 128 256 512; do
+  sips -z $s $s assets/app-icon.png --out "$iconset/icon_${s}x${s}.png" >/dev/null
+  sips -z $((s * 2)) $((s * 2)) assets/app-icon.png --out "$iconset/icon_${s}x${s}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$app/Contents/Resources/Flask.icns"
 
 if [[ -n "${FLASK_SIGN_IDENTITY:-}" ]]; then
   codesign --force --options runtime --timestamp --sign "$FLASK_SIGN_IDENTITY" "$app"

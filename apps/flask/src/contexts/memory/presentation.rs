@@ -29,9 +29,9 @@ fn format_clock(ms: Millis) -> String {
 type Series = (&'static str, egui::Color32, fn(&MemorySample) -> Option<i64>);
 
 const SERIES: [Series; 4] = [
-    ("Heap", theme::ACCENT, |s| Some(s.heap_usage)),
+    ("Heap", theme::BLUE, |s| Some(s.heap_usage)),
     ("Capacidade", theme::MUTED, |s| Some(s.heap_capacity)),
-    ("Externa", theme::WARN, |s| Some(s.external_usage)),
+    ("Externa", theme::CHART_BLUE, |s| Some(s.external_usage)),
     ("RSS", theme::GREEN, |s| s.rss),
 ];
 
@@ -55,22 +55,27 @@ impl Default for MemoryPanel {
 impl MemoryPanel {
     pub fn show(&mut self, ui: &mut egui::Ui, svc: &Arc<MemoryService>, id: &SessionId) {
         let view = svc.view(id);
-        egui::TopBottomPanel::top("memory_bar")
-            .frame(theme::bar(theme::BG, egui::Margin::symmetric(16, 10)))
-            .show_separator_line(true)
-            .show_inside(ui, |ui| self.bar(ui, svc, id, &view));
+        theme::tool_bar(ui, "memory_bar", |ui| self.bar(ui, svc, id, &view));
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-            egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
-                self.current(ui, &view);
-                self.chart(ui, &view);
-                ui.add_space(14.0);
-                self.snapshots(ui, &view);
+            egui::Frame::new().inner_margin(egui::Margin::same(16)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 12.0;
+                theme::panel().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    self.current(ui, &view);
+                    self.chart(ui, &view);
+                    legend(ui, &view);
+                });
+                theme::panel().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    self.snapshots(ui, &view);
+                });
             });
         });
     }
 
     fn bar(&mut self, ui: &mut egui::Ui, svc: &Arc<MemoryService>, id: &SessionId, view: &MemoryView) {
-        ui.horizontal_wrapped(|ui| {
+        {
             let latest = view.samples.last().map(|s| s.timestamp);
             if self.paused_at.is_some() {
                 if ui.add(theme::primary_button("Retomar", theme::Icon::Play)).clicked() {
@@ -94,30 +99,26 @@ impl MemoryPanel {
                 }
             }
             if let Some(f) = &view.failure {
-                theme::tag(ui, f, theme::RED);
+                theme::tag_on(ui, f, theme::RED, theme::ERR_BG);
             }
-        });
+        }
     }
 
+    /// Block header: title, what it measures and the current heap, set large.
     fn current(&self, ui: &mut egui::Ui, view: &MemoryView) {
-        let last = view.samples.last();
-        ui.horizontal_wrapped(|ui| {
-            for (label, color, get) in SERIES {
-                theme::dot(ui, color);
-                let value = last.and_then(get).map_or("—".to_string(), format_mb);
-                ui.label(theme::muted(label));
-                ui.label(theme::mono(value));
-                ui.add_space(14.0);
-            }
+        ui.horizontal(|ui| {
+            ui.label(theme::title("Memória"));
+            ui.label(theme::muted("heap, memória externa e RSS"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let heap = view.samples.last().map_or("—".to_string(), |s| format_mb(s.heap_usage));
+                ui.label(egui::RichText::new(heap).size(22.0).strong().color(egui::Color32::WHITE));
+            });
         });
-        ui.add_space(8.0);
     }
 
     fn chart(&self, ui: &mut egui::Ui, view: &MemoryView) {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), CHART_HEIGHT), egui::Sense::hover());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 8.0, theme::SURFACE);
-        painter.rect_stroke(rect, 8.0, egui::Stroke::new(1.0_f32, theme::BORDER), egui::StrokeKind::Inside);
         let Some(end) = self.paused_at.or_else(|| view.samples.last().map(|s| s.timestamp)) else {
             return theme_empty(&painter, rect, "Aguardando amostras…");
         };
@@ -133,7 +134,7 @@ impl MemoryPanel {
         for i in 0..=4 {
             let v = (top as f64 * i as f64 / 4.0) as i64;
             let yy = y(v);
-            painter.hline(plot.x_range(), yy, egui::Stroke::new(1.0_f32, theme::ROW_LINE));
+            painter.hline(plot.x_range(), yy, egui::Stroke::new(1.0_f32, theme::BORDER));
             painter.text(
                 egui::pos2(plot.left() - 6.0, yy),
                 egui::Align2::RIGHT_CENTER,
@@ -150,7 +151,7 @@ impl MemoryPanel {
             let pts: Vec<egui::Pos2> =
                 visible.iter().filter_map(|s| get(s).map(|v| egui::pos2(x(s.timestamp), y(v)))).collect();
             let mut mesh = egui::Mesh::default();
-            let fill = color.gamma_multiply(0.12);
+            let fill = color.gamma_multiply(0.18);
             for (i, p) in pts.iter().enumerate() {
                 mesh.colored_vertex(*p, fill);
                 mesh.colored_vertex(egui::pos2(p.x, plot.bottom()), fill);
@@ -161,14 +162,20 @@ impl MemoryPanel {
                 }
             }
             painter.add(mesh);
-            painter.add(egui::Shape::line(pts, egui::Stroke::new(1.5_f32, color)));
+            painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0_f32, color)));
         }
     }
 
     fn snapshots(&mut self, ui: &mut egui::Ui, view: &MemoryView) {
         self.picked.retain(|id| view.snapshots.iter().any(|s| s.id == *id));
+        ui.horizontal(|ui| {
+            ui.label(theme::title("Alocações por classe"));
+            if let Some(last) = view.snapshots.last() {
+                ui.label(theme::muted(format!("último perfil às {}", format_clock(last.taken_at))));
+            }
+        });
         ui.horizontal_wrapped(|ui| {
-            ui.label(theme::muted("Perfis de alocação"));
+            ui.label(theme::small("Perfis"));
             for s in &view.snapshots {
                 let label = format!("#{} {}", s.id, format_clock(s.taken_at));
                 if theme::chip(ui, label, self.picked.contains(&s.id)) {
@@ -180,7 +187,7 @@ impl MemoryPanel {
             if theme::chip(ui, "Comparar os dois escolhidos", self.compare) {
                 self.compare = !self.compare;
             }
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Buscar classe").desired_width(180.0));
+            theme::search_field(ui, &mut self.search, "Buscar classe", 220.0);
         });
         ui.add_space(6.0);
         let find = |id: u32| view.snapshots.iter().find(|s| s.id == id);
@@ -193,7 +200,10 @@ impl MemoryPanel {
             _ => None,
         };
         let Some(rows) = rows else {
-            return theme::empty_state(ui, EMPTY_CLASSES, "");
+            ui.add_space(12.0);
+            ui.vertical_centered(|ui| ui.label(theme::muted(EMPTY_CLASSES)));
+            ui.add_space(12.0);
+            return;
         };
         let needle = self.search.to_lowercase();
         let rows: Vec<_> =
@@ -201,10 +211,11 @@ impl MemoryPanel {
         let (c1, c2) = if self.compare { ("Δ instâncias", "Δ bytes") } else { ("Instâncias", "Bytes") };
         ui.horizontal(|ui| {
             for (w, h) in [(120.0, c1), (120.0, c2)] {
-                ui.add_sized([w, 24.0], egui::Label::new(theme::muted(h)));
+                ui.add_sized([w, 28.0], egui::Label::new(theme::small(h)));
             }
-            ui.label(theme::muted("Classe"));
+            ui.label(theme::small("Classe · biblioteca"));
         });
+        theme::header_line(ui);
         egui::ScrollArea::vertical().id_salt("memory_classes").max_height(320.0).show_rows(
             ui,
             ROW_HEIGHT,
@@ -212,7 +223,7 @@ impl MemoryPanel {
             |ui, range| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (name, lib, i, b) in &rows[range] {
-                    ui.horizontal(|ui| {
+                    let r = ui.horizontal(|ui| {
                         let (i, b) = if self.compare {
                             (format_delta(*i), format_delta(*b))
                         } else {
@@ -223,10 +234,29 @@ impl MemoryPanel {
                         ui.add(egui::Label::new(theme::mono(name)).truncate());
                         ui.label(theme::muted(lib));
                     });
+                    theme::row_line(ui, r.response.rect.with_max_x(ui.max_rect().right()));
                 }
             },
         );
     }
+}
+
+/// Series keys with their latest values, under the chart.
+fn legend(ui: &mut egui::Ui, view: &MemoryView) {
+    let last = view.samples.last();
+    ui.horizontal_wrapped(|ui| {
+        for (label, color, get) in SERIES {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            theme::swatch(ui, color);
+            ui.label(egui::RichText::new(label).size(12.0));
+            ui.label(theme::mono(last.and_then(get).map_or("—".to_string(), format_mb)).color(theme::TEXT_SOFT));
+            ui.add_space(10.0);
+        }
+        let gcs = view.gcs.len();
+        if gcs > 0 {
+            ui.label(theme::muted(format!("GC: {gcs} coletas")).color(theme::WARN));
+        }
+    });
 }
 
 fn toggle(picked: &mut Vec<u32>, id: u32) {
