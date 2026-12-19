@@ -3,6 +3,7 @@
   "displayName": "Flask Bridge",
   "description": "Informa ao Flask as sessões de debug Dart do VS Code (SPEC-0001).",
   "version": "0.1.0",
+  "publisher": "flask-local",
   "private": true,
   "engines": { "vscode": "^1.90.0" },
   "main": "./out/extension.js",
