@@ -8,6 +8,9 @@ use crate::contexts::console::presentation::ConsolePanel;
 use crate::contexts::cpu_profiler::application::{CpuProfilerService, MAX_RECORDING};
 use crate::contexts::cpu_profiler::infrastructure::VmCpuGateway;
 use crate::contexts::cpu_profiler::presentation::CpuPanel;
+use crate::contexts::memory::application::{MemoryService, POLL_INTERVAL as MEMORY_POLL_INTERVAL};
+use crate::contexts::memory::infrastructure::VmMemoryGateway;
+use crate::contexts::memory::presentation::MemoryPanel;
 use crate::contexts::network::application::{NetworkService, POLL_INTERVAL};
 use crate::contexts::network::infrastructure::VmNetworkGateway;
 use crate::contexts::network::presentation::NetworkPanel;
@@ -29,6 +32,7 @@ struct Services {
     console: Arc<ConsoleService>,
     network: Arc<NetworkService>,
     cpu: Arc<CpuProfilerService>,
+    memory: Arc<MemoryService>,
 }
 
 /// Wires every context to the bus and starts the bridge.
@@ -38,7 +42,8 @@ async fn compose() -> Result<Services, String> {
     let channels: Arc<dyn VmChannels> = sessions.clone();
     let console = ConsoleService::new(Arc::new(VmConsoleGateway::new(lookup_in(channels.clone()))), bus.clone());
     let network = NetworkService::new(Arc::new(VmNetworkGateway::new(channels.clone())), bus.clone(), POLL_INTERVAL);
-    let cpu = CpuProfilerService::new(Arc::new(VmCpuGateway::new(channels)), bus.clone(), MAX_RECORDING);
+    let cpu = CpuProfilerService::new(Arc::new(VmCpuGateway::new(channels.clone())), bus.clone(), MAX_RECORDING);
+    let memory = MemoryService::new(Arc::new(VmMemoryGateway::new(channels)), bus.clone(), MEMORY_POLL_INTERVAL);
     let bridge = BridgeService::new(
         Arc::new(WebSocketBridgeTransport::default()),
         Arc::new(FileDiscoveryStore::new(FileDiscoveryStore::default_dir()?)),
@@ -51,8 +56,9 @@ async fn compose() -> Result<Services, String> {
     console.start();
     network.start();
     cpu.start();
+    memory.start();
     bridge.start().await?;
-    Ok(Services { bridge, sessions, console, network, cpu })
+    Ok(Services { bridge, sessions, console, network, cpu, memory })
 }
 
 #[derive(PartialEq)]
@@ -60,6 +66,7 @@ enum Tab {
     Console,
     Network,
     Cpu,
+    Memory,
 }
 
 struct FlaskApp {
@@ -69,10 +76,12 @@ struct FlaskApp {
     console: ConsolePanel,
     network: NetworkPanel,
     cpu: CpuPanel,
+    memory: MemoryPanel,
 }
 
 impl Tab {
-    const ALL: [(Tab, &'static str); 3] = [(Tab::Console, "Console"), (Tab::Network, "Network"), (Tab::Cpu, "CPU")];
+    const ALL: [(Tab, &'static str); 4] =
+        [(Tab::Console, "Console"), (Tab::Network, "Network"), (Tab::Cpu, "CPU"), (Tab::Memory, "Memória")];
 }
 
 impl eframe::App for FlaskApp {
@@ -97,7 +106,7 @@ impl eframe::App for FlaskApp {
                     let icon = match tab {
                         Tab::Console => theme::Icon::Terminal,
                         Tab::Network => theme::Icon::Network,
-                        Tab::Cpu => theme::Icon::Play, // shortcut: no Hugeicons CPU glyph imported yet
+                        Tab::Cpu | Tab::Memory => theme::Icon::Play, // shortcut: no Hugeicons CPU/memory glyphs imported yet
                     };
                     if theme::nav_item(ui, icon, label, self.tab == tab) {
                         self.tab = tab;
@@ -135,6 +144,11 @@ impl eframe::App for FlaskApp {
             match self.tab {
                 Tab::Console => self.console.show(ui, &self.svc.console, id),
                 Tab::Network => self.network.show(ui, &self.svc.network, id),
+                Tab::Memory => {
+                    if let Some(id) = id {
+                        self.memory.show(ui, &self.svc.memory, id);
+                    }
+                }
                 Tab::Cpu => {
                     let debug = snap
                         .sessions
@@ -154,6 +168,7 @@ impl eframe::App for FlaskApp {
         self.svc.console.stop();
         self.svc.network.stop();
         self.svc.cpu.stop_all();
+        self.svc.memory.stop();
         self.rt.block_on(self.svc.bridge.stop());
     }
 }
@@ -184,6 +199,7 @@ pub fn run() -> eframe::Result {
                 console: ConsolePanel::default(),
                 network: NetworkPanel::default(),
                 cpu: CpuPanel::default(),
+                memory: MemoryPanel::default(),
             }))
         }),
     )

@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Status | Proposta |
+| Status | Implementada |
 | Contexto | Memory |
 | Criada em | 2026-12-18 |
 | Depende de | SPEC-0002 |
