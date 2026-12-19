@@ -1,5 +1,5 @@
 //! Painel do inspetor de network (SPEC-0004 seção 8).
-use super::application::{NetworkAvailability, NetworkService, StatusClass};
+use super::application::{NetworkAvailability, NetworkFilter, NetworkService, NetworkView, StatusClass};
 use super::domain::{Headers, HttpBody, HttpTransaction, Micros, TransactionStatus, classify_body, render_body};
 use crate::shared_kernel::{SessionId, theme};
 use chrono::TimeZone;
@@ -98,6 +98,30 @@ impl NetworkPanel {
         }
         let mut filter = view.filter.clone();
         theme::tool_bar(ui, "net_filters", |ui| {
+            // Right group first, so the filters wrap in the width left over instead of running under it.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                theme::search_field(ui, &mut self.text, "Filtrar URL", 220.0);
+                filter.text.clone_from(&self.text);
+                ui.label(theme::muted(format!("{} de {}", view.transactions.len(), view.total_count)));
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
+                    Self::filters(ui, svc, id, &view, &mut filter);
+                });
+            });
+        });
+        if filter != view.filter {
+            svc.set_filter(id, filter);
+        }
+        self.after_filters(ui, svc, id, &view);
+    }
+
+    fn filters(
+        ui: &mut egui::Ui,
+        svc: &Arc<NetworkService>,
+        id: &SessionId,
+        view: &NetworkView,
+        filter: &mut NetworkFilter,
+    ) {
+        {
             let label = if view.recording { "Pausar gravação" } else { "Retomar gravação" };
             let icon = if view.recording { theme::Icon::Pause } else { theme::Icon::Play };
             if ui.add(theme::primary_button(label, icon)).clicked() {
@@ -128,15 +152,10 @@ impl NetworkPanel {
                     };
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                theme::search_field(ui, &mut self.text, "Filtrar URL", 220.0);
-                filter.text.clone_from(&self.text);
-                ui.label(theme::muted(format!("{} de {}", view.transactions.len(), view.total_count)));
-            });
-        });
-        if filter != view.filter {
-            svc.set_filter(id, filter);
         }
+    }
+
+    fn after_filters(&mut self, ui: &mut egui::Ui, svc: &Arc<NetworkService>, id: &SessionId, view: &NetworkView) {
         if let Some(t) = &view.selected {
             egui::TopBottomPanel::bottom("net_detail")
                 .resizable(true)
@@ -172,6 +191,7 @@ impl NetworkPanel {
         let head = |ui: &mut egui::Ui, h: &str| {
             ui.label(theme::small(h));
         };
+        ui.style_mut().interaction.selectable_labels = false; // text selection would swallow the row click
         TableBuilder::new(ui)
             .striped(false)
             .sense(egui::Sense::click())

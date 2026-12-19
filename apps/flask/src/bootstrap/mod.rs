@@ -95,11 +95,12 @@ impl FlaskApp {
             .show_separator_line(true)
             .show_inside(ui, |ui| {
                 ui.label(theme::small("Apps"));
-                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| match session_ui::show(ui, snap) {
+                // No ScrollArea: inside a bottom panel it would be capped at the panel's first-frame height.
+                match session_ui::show(ui, snap) {
                     Some(session_ui::SidebarAction::Select(id)) => self.svc.sessions.select(&id),
                     Some(session_ui::SidebarAction::Remove(id)) => self.svc.sessions.remove(&id),
                     None => {}
-                });
+                }
             });
         ui.horizontal(|ui| {
             ui.add_space(10.0);

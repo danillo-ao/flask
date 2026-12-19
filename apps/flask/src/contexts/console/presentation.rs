@@ -68,37 +68,38 @@ impl ConsolePanel {
         let view = svc.view(id);
         let mut filter = view.filter.clone();
         theme::tool_bar(ui, "console_filters", |ui| {
-            egui::ComboBox::from_id_salt("level").selected_text(format!("Nível: {}", filter.min_level.name())).show_ui(
-                ui,
-                |ui| {
-                    for l in LogLevel::ALL {
-                        ui.selectable_value(&mut filter.min_level, l, l.name());
-                    }
-                },
-            );
-            for s in LogSource::ALL {
-                let on = filter.sources.contains(&s);
-                if theme::chip(ui, s.name(), on) {
-                    if on {
-                        filter.sources.remove(&s)
-                    } else {
-                        filter.sources.insert(s)
-                    };
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Right group first, so the filters wrap in the width left over instead of running under it.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 if theme::icon_button(ui, theme::Icon::Trash, "Limpar").clicked() {
                     svc.clear(id);
                     self.selected = None;
                 }
                 theme::search_field(ui, &mut self.text, "Filtrar texto", 200.0);
                 filter.text.clone_from(&self.text);
-                if view.dropped_count > 0 {
-                    ui.label(
-                        theme::muted(format!("{} entradas antigas descartadas", view.dropped_count)).color(theme::WARN),
-                    );
-                }
                 ui.label(theme::muted(format!("{} de {}", view.entries.len(), view.total_count)));
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
+                    egui::ComboBox::from_id_salt("level")
+                        .selected_text(format!("Nível: {}", filter.min_level.name()))
+                        .show_ui(ui, |ui| {
+                            for l in LogLevel::ALL {
+                                ui.selectable_value(&mut filter.min_level, l, l.name());
+                            }
+                        });
+                    for s in LogSource::ALL {
+                        let on = filter.sources.contains(&s);
+                        if theme::chip(ui, s.name(), on) {
+                            if on {
+                                filter.sources.remove(&s)
+                            } else {
+                                filter.sources.insert(s)
+                            };
+                        }
+                    }
+                    if view.dropped_count > 0 {
+                        let text = format!("{} entradas antigas descartadas", view.dropped_count);
+                        ui.label(theme::muted(text).color(theme::WARN));
+                    }
+                });
             });
         });
         if filter != view.filter {

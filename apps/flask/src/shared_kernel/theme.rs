@@ -147,21 +147,28 @@ pub fn chip(ui: &mut egui::Ui, label: impl Into<String>, on: bool) -> bool {
     let b = egui::Button::new(RichText::new(label).size(11.0).color(color))
         .fill(fill)
         .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(4))
-        .min_size(egui::vec2(0.0, 22.0));
-    ui.add(b).clicked()
+        .corner_radius(CornerRadius::same(4));
+    compact(ui, |ui| ui.add(b)).clicked()
 }
 
 /// Static pill (read-only tag) on an optional tinted background.
 pub fn tag_on(ui: &mut egui::Ui, label: impl Into<String>, color: Color32, fill: Color32) {
-    ui.add(
-        egui::Button::new(RichText::new(label).size(11.0).color(color))
-            .fill(fill)
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(4))
-            .min_size(egui::vec2(0.0, 20.0))
-            .sense(egui::Sense::hover()),
-    );
+    let b = egui::Button::new(RichText::new(label).size(11.0).color(color))
+        .fill(fill)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(4))
+        .sense(egui::Sense::hover());
+    compact(ui, |ui| ui.add(b));
+}
+
+/// Tag-sized widgets: 2/8 padding and no 28px minimum, as the artifact's `.tag`.
+fn compact<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
+        ui.spacing_mut().interact_size.y = 20.0;
+        add(ui)
+    })
+    .inner
 }
 
 pub fn tag(ui: &mut egui::Ui, label: impl Into<String>, color: Color32) {

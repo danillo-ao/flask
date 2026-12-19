@@ -56,12 +56,15 @@ pub fn show(ui: &mut egui::Ui, snap: &SessionsSnapshot) -> Option<SidebarAction>
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.horizontal(|ui| {
-                    let name = egui::RichText::new(&s.name).size(12.0);
-                    ui.add(egui::Label::new(if active { name.color(egui::Color32::WHITE) } else { name }).truncate());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (color, bg) = status_colors(s.status);
-                        theme::tag_on(ui, status_label(s.status), color, bg);
+                // Pill first, so the name truncates in the width left over instead of running under it.
+                let line = egui::vec2(ui.available_width(), 20.0); // bounded, or the layout takes all the height
+                ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (color, bg) = status_colors(s.status);
+                    theme::tag_on(ui, status_label(s.status), color, bg);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let name = egui::RichText::new(&s.name).size(12.0);
+                        let name = if active { name.color(egui::Color32::WHITE) } else { name };
+                        ui.add(egui::Label::new(name).truncate()).on_hover_text(&s.name);
                     });
                 });
                 let place = s.workspace_folder.as_deref().map_or("—", folder_name);
@@ -95,7 +98,8 @@ fn folder_name(path: &str) -> &str {
 fn details(ui: &mut egui::Ui, s: &SessionView) {
     ui.add_space(4.0);
     if let Some(folder) = &s.workspace_folder {
-        ui.add(egui::Label::new(theme::mono(folder).size(11.0).color(theme::MUTED)).truncate());
+        let path = folder.strip_prefix("file://").unwrap_or(folder);
+        ui.add(egui::Label::new(theme::mono(path).size(11.0).color(theme::MUTED)).truncate()).on_hover_text(path);
     }
     ui.label(theme::small(format!("Protocolo VM Service {}", s.protocol_version.as_deref().unwrap_or("—"))));
     for i in &s.isolates {
