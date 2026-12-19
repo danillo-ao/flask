@@ -101,3 +101,20 @@ Pequeno de propósito. Só entra aqui o que **todos** os contextos precisam com 
 - Agregado **`FrameTimeline`**: `FrameTiming`s e `RefreshRate`.
 - Value object **`TimelineTrace`**: eventos de timeline de um intervalo.
 - Spec: [SPEC-0007](../../specs/SPEC-0007-frame-performance.md).
+
+## Contextos propostos
+
+Contextos cujas specs ainda estão em `Proposta`. Entram no mapa acima quando a spec for aprovada.
+
+| Contexto | Responsabilidade | Agregado principal | Spec |
+|---|---|---|---|
+| Inspector | Árvore de widgets, propriedades, layout e seleção no app | `WidgetTree` | [SPEC-0009](../../specs/SPEC-0009-flutter-inspector.md) |
+| Accessibility | Árvore de semântica e regras de acessibilidade | `AccessibilityAudit` | [SPEC-0012](../../specs/SPEC-0012-accessibility-audit.md) |
+| App Size | Leitura e comparação de análises de tamanho; não usa sessão | `SizeAnalysis` | [SPEC-0013](../../specs/SPEC-0013-app-size-analysis.md) |
+| Deep Links | Validação local da configuração de deep links do projeto | `DeepLinkReport` | [SPEC-0014](../../specs/SPEC-0014-deep-link-validation.md) |
+| DTD | Conexão de leitura ao Dart Tooling Daemon da janela do IDE | `DtdConnection` | [SPEC-0015](../../specs/SPEC-0015-dtd-tools.md) |
+| Shared Preferences | Leitura e edição de preferências do app alvo | `PreferenceStore` | [SPEC-0016](../../specs/SPEC-0016-shared-preferences.md) |
+| Call Stack | Stack e variáveis de isolates pausados pelo VS Code | `PausedIsolates` | [SPEC-0017](../../specs/SPEC-0017-call-stack.md) |
+
+Performance (SPEC-0010) e Console (SPEC-0011) já existem e ganham specs que os alteram.
+

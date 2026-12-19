@@ -22,7 +22,7 @@ Glossário único do projeto. Docs, specs, código, interface e conversas usam e
 | Token da bridge | `BridgeToken` | Bridge | Segredo aleatório gerado a cada execução do Flask, exigido no handshake. |
 | Localização de código | `SourceLocation` | Shared Kernel | Arquivo, linha e coluna para abrir no editor. |
 | Entrada de log | `LogEntry` | Console | Uma linha ou registro emitido pelo app alvo, com origem, nível, horário e isolate. |
-| Origem do log | `LogSource` | Console | `stdout`, `stderr`, `logging` (`dart:developer log`) ou `flutterError`. |
+| Origem do log | `LogSource` | Console | `stdout`, `stderr`, `logging` (`dart:developer log`) ou `flutterError`; a SPEC-0011 propõe `gc` e `extension`. |
 | Avaliação | `Evaluation` | Console | Expressão Dart avaliada no isolate e seu resultado. |
 | Transação HTTP | `HttpTransaction` | Network | Uma requisição HTTP e sua resposta, com tempos, cabeçalhos e corpos. |
 | Gravação de network | `NetworkCapture` | Network | Coleta de transações de uma sessão, ligada ou pausada pelo usuário. |
@@ -46,4 +46,30 @@ Glossário único do projeto. Docs, specs, código, interface e conversas usam e
 | Orçamento de frame | `frameBudget` | Performance | `1 / taxa de atualização`. A 60 Hz, 16,67 ms. |
 | Jank | `isJank` | Performance | Frame cujo build ou raster excedeu o orçamento de frame. |
 | Timeline | `TimelineTrace` | Performance | Eventos de rastreamento da VM e do engine num intervalo. |
+| Rastreamento aprimorado | `EnhancedTracing` | Performance | Opções do framework que adicionam à timeline um evento por build de widget, layout ou paint de render object. |
+| Rebuild stats | `RebuildStats` | Performance | Contagem de rebuilds por local de criação de widget, por frame e acumulada. |
+| Evento de extensão | `ExtensionEvent` | Console | Evento do stream `Extension` com `extensionKind` e `extensionData`, emitido pelo framework ou pelo app via `postEvent`. |
+| Árvore de widgets | `WidgetTree` | Inspector | Snapshot da hierarquia de widgets do app alvo num instante, como o inspector do framework a descreve. |
+| Nó de widget | `WidgetNode` | Inspector | Um widget da árvore: id no inspector, tipo, descrição, local de criação e filhos. |
+| Widget do projeto | `createdByLocalProject` | Inspector | Widget cuja criação está num arquivo do projeto do usuário, não do SDK nem de pacotes. |
+| Modo de seleção | `selectMode` | Inspector | Estado em que um toque no app seleciona o widget sob o dedo em vez de chegar ao app. |
+| Grupo de objetos | `ObjectGroup` | Inspector | Nome sob o qual o inspector do framework retém referências; liberado ao descartar o grupo. |
+| Árvore de semântica | `SemanticsTree` | Accessibility | Hierarquia de nós de acessibilidade que o Flutter entrega às tecnologias assistivas. |
+| Nó de semântica | `SemanticsNode` | Accessibility | Um nó da árvore de semântica: id, retângulo, rótulo, valor, dica, ações e flags. |
+| Problema de acessibilidade | `A11yIssue` | Accessibility | Violação de uma regra de acessibilidade num nó, com regra, severidade e nó. |
+| Alvo de toque mínimo | `minTapTarget` | Accessibility | Menor lado aceitável de um nó tocável: 44 pt em iOS e macOS, 48 dp nas demais plataformas. |
+| Análise de tamanho | `SizeAnalysis` | App Size | Árvore de tamanhos de um pacote do app, lida de um arquivo gerado com `--analyze-size`. |
+| Nó de tamanho | `SizeNode` | App Size | Parte do pacote com nome, tamanho em bytes e filhos. |
+| Diferença de tamanho | `SizeDiff` | App Size | Comparação nó a nó entre duas análises de tamanho. |
+| Deep link | `DeepLink` | Deep Links | URL declarada pelo projeto para abrir o app: esquema, domínio e padrão de caminho, numa plataforma. |
+| Problema de deep link | `DeepLinkIssue` | Deep Links | Erro de configuração local que impede o sistema de entregar o link ao app. |
+| DTD | `Dtd` | DTD | Dart Tooling Daemon: servidor JSON-RPC local que liga as ferramentas Dart de uma janela do IDE. |
+| URI do DTD | `DtdUri` | DTD | Endereço WebSocket do DTD de uma janela do VS Code. |
+| Serviço do DTD | `DtdService` | DTD | Conjunto de métodos registrados sob um nome (ex.: `FileSystem`, `ConnectedApp`, `Editor`). |
+| Chamada de leitura | `ReadOnlyCall` | DTD | Chamada a um método do DTD cujo nome, sem o prefixo do serviço, começa com `get`, `list` ou `read`. |
+| Preferência | `Preference` | Shared Preferences | Par chave/valor gravado pelo `shared_preferences` no app alvo, com tipo e API de origem (assíncrona ou legada). |
+| Call stack | `CallStack` | Call Stack | Frames de um isolate pausado, do mais recente para o mais antigo. |
+| Frame do stack | `StackFrameView` | Call Stack | Função, localização e variáveis de um nível do call stack. |
+| Cadeia assíncrona | `asyncCausalFrames` | Call Stack | Call stack que segue as continuações de `await`, com marcadores de fronteira assíncrona. |
+| Motivo da pausa | `PauseReason` | Call Stack | Por que o isolate parou: `breakpoint`, `exception`, `interrupted`, `start`, `exit` ou `postRequest`. |
 | Controle de execução | — | Session | Pause, resume, step, breakpoints e kill. **Exclusivo do VS Code.** O Flask nunca o exerce. |
