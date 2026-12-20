@@ -18,6 +18,8 @@ pub const GREEN: Color32 = Color32::from_rgb(0x3f, 0xb9, 0x50);
 pub const GREEN_BG: Color32 = Color32::from_rgb(0x1f, 0x3a, 0x24);
 pub const BLUE: Color32 = Color32::from_rgb(0x54, 0xc5, 0xf8);
 pub const CHART_BLUE: Color32 = Color32::from_rgb(0x2f, 0x81, 0xf7);
+/// Raster series of the frame chart (artifact: `#bc8cff`).
+pub const PURPLE: Color32 = Color32::from_rgb(0xbc, 0x8c, 0xff);
 pub const RED: Color32 = Color32::from_rgb(0xf8, 0x51, 0x49);
 pub const WARN: Color32 = Color32::from_rgb(0xd2, 0x99, 0x22);
 pub const WARN_BG: Color32 = Color32::from_rgb(0x2a, 0x24, 0x14);
@@ -256,6 +258,7 @@ pub enum Icon {
     Network,
     Cpu,
     Memory,
+    Performance,
     Smartphone,
     Unlink,
     Search,
@@ -276,6 +279,7 @@ impl Icon {
             Self::Network => egui::include_image!("../../assets/icons/network.svg"),
             Self::Cpu => egui::include_image!("../../assets/icons/cpu.svg"),
             Self::Memory => egui::include_image!("../../assets/icons/memory.svg"),
+            Self::Performance => egui::include_image!("../../assets/icons/performance.svg"),
             Self::Smartphone => egui::include_image!("../../assets/icons/smartphone.svg"),
             Self::Unlink => egui::include_image!("../../assets/icons/unlink.svg"),
             Self::Search => egui::include_image!("../../assets/icons/search.svg"),
@@ -337,6 +341,54 @@ pub fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool) -> bool {
     );
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, label));
     r.clicked()
+}
+
+/// Settings row: label on the left, an on/off switch on the right. Clicking anywhere on the row toggles.
+/// Returns true when clicked; a disabled `ui` draws it dimmed and ignores clicks.
+pub fn switch(ui: &mut egui::Ui, on: bool, label: &str) -> bool {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), egui::Sense::click());
+    let enabled = ui.is_enabled();
+    let t = ui.ctx().animate_bool_with_time(r.id, on, 0.12); // state indication, short and interruptible
+    let dim = if enabled { 1.0 } else { 0.4 };
+    let track =
+        egui::Rect::from_min_size(egui::pos2(rect.right() - 32.0, rect.center().y - 9.0), egui::vec2(32.0, 18.0));
+    ui.painter().rect_filled(track, CornerRadius::same(9), BORDER_STRONG.lerp_to_gamma(ACCENT, t).gamma_multiply(dim));
+    let knob_x = egui::lerp((track.left() + 9.0)..=(track.right() - 9.0), t);
+    ui.painter().circle_filled(egui::pos2(knob_x, track.center().y), 7.0, Color32::WHITE.gamma_multiply(dim));
+    if r.has_focus() {
+        ui.painter().rect_stroke(
+            track.expand(2.0),
+            CornerRadius::same(11),
+            Stroke::new(1.5_f32, BLUE),
+            egui::StrokeKind::Outside,
+        );
+    }
+    ui.painter().text(
+        egui::pos2(rect.left(), rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(13.0),
+        TEXT.gamma_multiply(dim),
+    );
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, label));
+    r.clicked()
+}
+
+/// Gradient from the panel colour at the plot border to transparent inwards.
+/// Every live chart fades both sides with it (ADR-0011).
+pub fn edge_fade(rect: egui::Rect, solid_left: bool) -> egui::Mesh {
+    let (l, r) = if solid_left {
+        (SURFACE, Color32::TRANSPARENT)
+    } else {
+        (Color32::TRANSPARENT, SURFACE)
+    };
+    let mut mesh = egui::Mesh::default();
+    for (pos, color) in [(rect.left_top(), l), (rect.right_top(), r), (rect.right_bottom(), r), (rect.left_bottom(), l)] {
+        mesh.colored_vertex(pos, color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    mesh
 }
 
 /// Bordered card filling the area, with a centered icon, title and explanation.

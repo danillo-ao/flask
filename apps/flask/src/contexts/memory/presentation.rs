@@ -189,8 +189,8 @@ impl MemoryPanel {
             series.add(mesh);
             series.add(egui::Shape::line(pts, egui::Stroke::new(2.0_f32, color)));
         }
-        series.add(edge_fade(plot.with_max_x(plot.left() + CHART_FADE), true));
-        series.add(edge_fade(plot.with_min_x(plot.right() - CHART_FADE), false));
+        series.add(theme::edge_fade(plot.with_max_x(plot.left() + CHART_FADE), true));
+        series.add(theme::edge_fade(plot.with_min_x(plot.right() - CHART_FADE), false));
     }
 
     fn snapshots(&mut self, ui: &mut egui::Ui, view: &MemoryView) {
@@ -310,22 +310,6 @@ fn plain_rows(s: &AllocationSnapshot) -> Vec<Row> {
 fn diff_rows(a: &AllocationSnapshot, b: &AllocationSnapshot) -> Vec<Row> {
     let (a, b) = if a.id <= b.id { (a, b) } else { (b, a) };
     allocation_diff(a, b).into_iter().map(|d| (d.class_name, d.library_uri, d.delta_instances, d.delta_bytes)).collect()
-}
-
-/// Gradient from the panel colour at the plot border to transparent inwards.
-fn edge_fade(rect: egui::Rect, solid_left: bool) -> egui::Mesh {
-    let (l, r) = if solid_left {
-        (theme::SURFACE, egui::Color32::TRANSPARENT)
-    } else {
-        (egui::Color32::TRANSPARENT, theme::SURFACE)
-    };
-    let mut mesh = egui::Mesh::default();
-    for (pos, color) in [(rect.left_top(), l), (rect.right_top(), r), (rect.right_bottom(), r), (rect.left_bottom(), l)] {
-        mesh.colored_vertex(pos, color);
-    }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    mesh
 }
 
 fn theme_empty(painter: &egui::Painter, rect: egui::Rect, text: &str) {

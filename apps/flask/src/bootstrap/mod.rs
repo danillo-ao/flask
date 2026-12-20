@@ -14,6 +14,9 @@ use crate::contexts::memory::presentation::MemoryPanel;
 use crate::contexts::network::application::{NetworkService, POLL_INTERVAL};
 use crate::contexts::network::infrastructure::VmNetworkGateway;
 use crate::contexts::network::presentation::NetworkPanel;
+use crate::contexts::performance::application::PerformanceService;
+use crate::contexts::performance::infrastructure::VmPerformanceGateway;
+use crate::contexts::performance::presentation::PerformancePanel;
 use crate::contexts::session::application::{SessionService, SessionsSnapshot, VmChannels};
 use crate::contexts::session::infrastructure::VmServiceGatewayImpl;
 use crate::contexts::session::presentation as session_ui;
@@ -33,6 +36,7 @@ struct Services {
     network: Arc<NetworkService>,
     cpu: Arc<CpuProfilerService>,
     memory: Arc<MemoryService>,
+    performance: Arc<PerformanceService>,
 }
 
 /// Wires every context to the bus and starts the bridge.
@@ -43,7 +47,9 @@ async fn compose() -> Result<Services, String> {
     let console = ConsoleService::new(Arc::new(VmConsoleGateway::new(lookup_in(channels.clone()))), bus.clone());
     let network = NetworkService::new(Arc::new(VmNetworkGateway::new(channels.clone())), bus.clone(), POLL_INTERVAL);
     let cpu = CpuProfilerService::new(Arc::new(VmCpuGateway::new(channels.clone())), bus.clone(), MAX_RECORDING);
-    let memory = MemoryService::new(Arc::new(VmMemoryGateway::new(channels)), bus.clone(), MEMORY_POLL_INTERVAL);
+    let memory =
+        MemoryService::new(Arc::new(VmMemoryGateway::new(channels.clone())), bus.clone(), MEMORY_POLL_INTERVAL);
+    let performance = PerformanceService::new(Arc::new(VmPerformanceGateway::new(channels)), bus.clone());
     let bridge = BridgeService::new(
         Arc::new(WebSocketBridgeTransport::default()),
         Arc::new(FileDiscoveryStore::new(FileDiscoveryStore::default_dir()?)),
@@ -57,8 +63,9 @@ async fn compose() -> Result<Services, String> {
     network.start();
     cpu.start();
     memory.start();
+    performance.start();
     bridge.start().await?;
-    Ok(Services { bridge, sessions, console, network, cpu, memory })
+    Ok(Services { bridge, sessions, console, network, cpu, memory, performance })
 }
 
 #[derive(PartialEq)]
@@ -67,6 +74,7 @@ enum Tab {
     Network,
     Cpu,
     Memory,
+    Performance,
 }
 
 struct FlaskApp {
@@ -77,14 +85,16 @@ struct FlaskApp {
     network: NetworkPanel,
     cpu: CpuPanel,
     memory: MemoryPanel,
+    performance: PerformancePanel,
 }
 
 impl Tab {
-    const ALL: [(Tab, &'static str, theme::Icon); 4] = [
+    const ALL: [(Tab, &'static str, theme::Icon); 5] = [
         (Tab::Console, "Debug console", theme::Icon::Terminal),
         (Tab::Network, "Requisições", theme::Icon::Network),
         (Tab::Cpu, "CPU", theme::Icon::Cpu),
         (Tab::Memory, "Memória", theme::Icon::Memory),
+        (Tab::Performance, "Performance", theme::Icon::Performance),
     ];
 }
 
@@ -166,6 +176,10 @@ impl eframe::App for FlaskApp {
                 Tab::Console => self.console.show(ui, &self.svc.console, Some(id)),
                 Tab::Network => self.network.show(ui, &self.svc.network, Some(id)),
                 Tab::Memory => self.memory.show(ui, &self.svc.memory, id),
+                Tab::Performance => {
+                    let debug = active.is_some_and(|s| s.build_mode == Some(BuildMode::Debug));
+                    self.performance.show(ui, &self.svc.performance, id, debug);
+                }
                 Tab::Cpu => {
                     let debug = active.is_some_and(|s| s.build_mode == Some(BuildMode::Debug));
                     self.cpu.show(ui, &self.svc.cpu, id, debug);
@@ -181,6 +195,7 @@ impl eframe::App for FlaskApp {
         self.svc.network.stop();
         self.svc.cpu.stop_all();
         self.svc.memory.stop();
+        self.svc.performance.stop();
         self.rt.block_on(self.svc.bridge.stop());
     }
 }
@@ -219,6 +234,7 @@ pub fn run() -> eframe::Result {
                 network: NetworkPanel::default(),
                 cpu: CpuPanel::default(),
                 memory: MemoryPanel::default(),
+                performance: PerformancePanel::default(),
             }))
         }),
     )

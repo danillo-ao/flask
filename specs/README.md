@@ -19,7 +19,7 @@ Este índice **não** é imutável: atualize-o no mesmo PR que cria uma spec ou 
 | [SPEC-0004](SPEC-0004-network-inspector.md) | Inspetor de network | Network | Implementada | 0002 | — |
 | [SPEC-0005](SPEC-0005-cpu-profiler.md) | CPU profiler | CPU Profiler | Implementada | 0002 | — |
 | [SPEC-0006](SPEC-0006-memory-monitor.md) | Monitor de memória | Memory | Implementada | 0002 | 0008 |
-| [SPEC-0007](SPEC-0007-frame-performance.md) | Performance de frames | Performance | Proposta | 0002 | 0010 |
+| [SPEC-0007](SPEC-0007-frame-performance.md) | Performance de frames | Performance | Em implementação | 0002 | 0010 |
 | [SPEC-0008](SPEC-0008-memory-chart-inspection.md) | Inspeção do gráfico de memória por hover e clique | Memory | Proposta | 0006 | — |
 | [SPEC-0009](SPEC-0009-flutter-inspector.md) | Flutter inspector | Inspector | Proposta | 0002 | — |
 | [SPEC-0010](SPEC-0010-enhanced-tracing-and-rebuild-stats.md) | Rastreamento aprimorado, rebuild stats e exportação de timeline | Performance | Proposta | 0007 | — |
