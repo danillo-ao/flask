@@ -20,3 +20,4 @@ Formato do arquivo: `docs/adr/NNNN-slug.md`, com as seções Contexto, Decisão,
 | [0008](0008-icones-hugeicons.md) | Ícones do Hugeicons | Aceita |
 | [0009](0009-skills-de-design-para-front-end.md) | Skills de design obrigatórias no front-end | Aceita |
 | [0010](0010-artefato-de-referencia-do-front-end.md) | Artefato de referência obrigatório no front-end | Aceita |
+| [0011](0011-graficos-ao-vivo-movimento-continuo-e-fade-lateral.md) | Gráficos ao vivo: movimento contínuo e fade nas laterais | Aceita |
