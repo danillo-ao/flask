@@ -154,3 +154,27 @@ async fn spec_0007_no_execution_control_method_is_called() {
     let forbidden = ["pause", "resume", "kill", "reloadSources", "addBreakpoint", "setIsolatePauseMode"];
     assert!(!r.vm.methods().iter().any(|m| forbidden.contains(&m.as_str())));
 }
+
+/// Manual: run `flutter run --profile -d macos --dart-define=FLASK_SCREEN=jank` in `fixtures/sample_app`,
+/// then `FLASK_VM_SERVICE_URI=<ws uri> cargo test --test performance -- --ignored`.
+#[tokio::test]
+#[ignore = "needs fixtures/sample_app running in profile on the jank screen"]
+async fn spec_0007_ca_07_sample_app_jank_screen_shows_a_jank_frame_within_1_s() {
+    let uri = std::env::var("FLASK_VM_SERVICE_URI").expect("FLASK_VM_SERVICE_URI");
+    let bus = EventBus::default();
+    let sessions = SessionService::new(Arc::new(VmServiceGatewayImpl::default()), bus.clone(), Duration::from_secs(5));
+    let channels: Arc<dyn VmChannels> = sessions.clone();
+    let perf = PerformanceService::new(Arc::new(VmPerformanceGateway::new(channels)), bus.clone());
+    sessions.start();
+    perf.start();
+    let id = SessionId("sample_app".into());
+    bus.publish(BridgeEvent::SessionStarted { session_id: id.clone(), name: "sample_app".into(), workspace_folder: None });
+    bus.publish(BridgeEvent::VmServiceUriReceived { session_id: id.clone(), uri });
+    wait_until("connected", || async {
+        sessions.current().sessions.first().is_some_and(|s| s.status == SessionStatus::Connected)
+    })
+    .await;
+    let start = std::time::Instant::now();
+    wait_until("jank frame", || async { perf.view(&id).stats.jank_count > 0 }).await;
+    assert!(start.elapsed() <= Duration::from_secs(1), "first jank frame after {:?}", start.elapsed());
+}

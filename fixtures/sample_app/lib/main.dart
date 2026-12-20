@@ -49,11 +49,74 @@ Future<void> flaskHttpPost(String url, String json) async {
   }
 }
 
+// `--dart-define=FLASK_SCREEN=jank` opens the jank screen directly (SPEC-0007 CA-07).
+const _startScreen = String.fromEnvironment('FLASK_SCREEN');
+
 class SampleApp extends StatelessWidget {
   const SampleApp({super.key});
 
   @override
-  Widget build(BuildContext context) => const MaterialApp(
-    home: Scaffold(body: Center(child: Text('Flask sample app'))),
+  Widget build(BuildContext context) => MaterialApp(
+    home: _startScreen == 'jank' ? const JankScreen() : const HomeScreen(),
+  );
+}
+
+class HomeScreen extends StatelessWidget {
+  const HomeScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text('Flask sample app'),
+          TextButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const JankScreen()),
+            ),
+            child: const Text('Jank'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Rebuilds every frame and burns 30 ms of UI thread in each build, so every
+/// frame misses the budget of any display (SPEC-0007 CA-07).
+class JankScreen extends StatefulWidget {
+  const JankScreen({super.key});
+
+  @override
+  State<JankScreen> createState() => _JankScreenState();
+}
+
+class _JankScreenState extends State<JankScreen>
+    with SingleTickerProviderStateMixin {
+  late final _ticker = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 1),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Jank')),
+    body: Center(
+      child: AnimatedBuilder(
+        animation: _ticker,
+        builder: (_, _) {
+          final watch = Stopwatch()..start();
+          while (watch.elapsedMilliseconds < 30) {}
+          return Text('${(_ticker.value * 100).round()}');
+        },
+      ),
+    ),
   );
 }
