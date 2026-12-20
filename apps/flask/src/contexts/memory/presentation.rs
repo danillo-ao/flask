@@ -1,6 +1,6 @@
-//! Painel do monitor de memória (SPEC-0006 seção 8), no sistema visual do artefato de referência (ADR-0010).
+//! Painel do monitor de memória (SPEC-0006 seção 8, SPEC-0008), no sistema visual do artefato de referência (ADR-0010).
 use super::application::{MemoryService, MemoryView, POLL_INTERVAL};
-use super::domain::{AllocationSnapshot, GcSpace, MemorySample, Millis, allocation_diff};
+use super::domain::{AllocationSnapshot, GcEvent, GcSpace, MemorySample, Millis, allocation_diff};
 use crate::shared_kernel::{SessionId, now_ms, theme};
 use chrono::TimeZone;
 use eframe::egui;
@@ -18,6 +18,18 @@ const CHART_EDGE_HIDDEN: f32 = 32.0;
 /// Width of the soft fade into the panel at each side of the plot.
 const CHART_FADE: f32 = 28.0;
 const CHART_LAG_MS: i64 = POLL_INTERVAL.as_millis() as i64 * 3 / 2;
+/// SPEC-0008: GCs this close to the inspected sample are listed in its tooltip.
+const GC_NEAR_MS: Millis = 1_000;
+
+/// SPEC-0008: the sample closest to `t` (ties go to the older one), by binary search over the
+/// time-ordered samples, so hovering the 10 min window stays O(log n) per frame.
+pub fn nearest_sample(samples: &[MemorySample], t: Millis) -> Option<&MemorySample> {
+    let i = samples.partition_point(|s| s.timestamp < t);
+    match (i.checked_sub(1).map(|j| &samples[j]), samples.get(i)) {
+        (Some(before), Some(after)) => Some(if t - before.timestamp <= after.timestamp - t { before } else { after }),
+        (before, after) => before.or(after),
+    }
+}
 
 pub fn format_mb(bytes: i64) -> String {
     format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
@@ -47,6 +59,8 @@ pub struct MemoryPanel {
     window_s: i64,
     /// While set, the chart stops following new samples (sampling goes on).
     paused_at: Option<Millis>,
+    /// Timestamp of the sample pinned by a click on the chart (SPEC-0008 `inspected`).
+    pinned: Option<Millis>,
     gc_before: bool,
     compare: bool,
     /// Snapshot ids the user picked, oldest pick first (at most two).
@@ -56,7 +70,7 @@ pub struct MemoryPanel {
 
 impl Default for MemoryPanel {
     fn default() -> Self {
-        Self { window_s: 60, paused_at: None, gc_before: true, compare: false, picked: vec![], search: String::new() }
+        Self { window_s: 60, paused_at: None, pinned: None, gc_before: true, compare: false, picked: vec![], search: String::new() }
     }
 }
 
@@ -86,7 +100,7 @@ impl MemoryPanel {
         {
             if self.paused_at.is_some() {
                 if ui.add(theme::primary_button("Retomar", theme::Icon::Play)).clicked() {
-                    self.paused_at = None;
+                    self.resume();
                 }
             } else if theme::icon_button(ui, theme::Icon::Pause, "Pausar").clicked() {
                 self.paused_at = Some(now_ms() - CHART_LAG_MS);
@@ -123,8 +137,25 @@ impl MemoryPanel {
         });
     }
 
-    fn chart(&self, ui: &mut egui::Ui, view: &MemoryView) {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), CHART_HEIGHT), egui::Sense::hover());
+    /// SPEC-0008: a click on the chart pins the sample nearest `t` and pauses at `end`; a click while
+    /// something is pinned releases it and the chart scrolls again.
+    fn click_chart(&mut self, samples: &[MemorySample], t: Millis, end: Millis) {
+        if self.pinned.is_some() {
+            return self.resume();
+        }
+        if let Some(s) = nearest_sample(samples, t) {
+            self.pinned = Some(s.timestamp);
+            self.paused_at = Some(end);
+        }
+    }
+
+    fn resume(&mut self) {
+        self.paused_at = None;
+        self.pinned = None;
+    }
+
+    fn chart(&mut self, ui: &mut egui::Ui, view: &MemoryView) {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), CHART_HEIGHT), egui::Sense::click());
         let painter = ui.painter_at(rect);
         if view.samples.is_empty() {
             return theme_empty(&painter, rect, "Aguardando amostras…");
@@ -191,6 +222,39 @@ impl MemoryPanel {
         }
         series.add(theme::edge_fade(plot.with_max_x(plot.left() + CHART_FADE), true));
         series.add(theme::edge_fade(plot.with_min_x(plot.right() - CHART_FADE), false));
+
+        // SPEC-0008: inspection. No motion here: the line follows the pointer many times a minute.
+        let t_at = |px: f32| start + ((px - track.left()) / track.width() * (end - start) as f32) as Millis;
+        let pointer = resp.hover_pos().filter(|p| plot.contains(*p));
+        if resp.clicked()
+            && let Some(p) = resp.interact_pointer_pos().filter(|p| plot.contains(*p))
+        {
+            self.click_chart(&view.samples, t_at(p.x), end);
+        }
+        let Some(s) = self.pinned.or(pointer.map(|p| t_at(p.x))).and_then(|t| nearest_sample(&view.samples, t)) else {
+            return;
+        };
+        let sx = x(s.timestamp);
+        if !(plot.left()..=plot.right()).contains(&sx) {
+            return;
+        }
+        painter.vline(sx, plot.y_range(), egui::Stroke::new(1.0_f32, theme::TEXT_SOFT));
+        for (_, color, get) in SERIES {
+            if let Some(v) = get(s) {
+                painter.circle(egui::pos2(sx, y(v as f32)), 3.5, color, egui::Stroke::new(1.5_f32, theme::SURFACE));
+            }
+        }
+        // Card beside the line, on whichever side has room; it stays put while pinned.
+        let right_side = sx < plot.center().x;
+        let (pivot, ax) = if right_side { (egui::Align2::LEFT_TOP, sx + 10.0) } else { (egui::Align2::RIGHT_TOP, sx - 10.0) };
+        egui::Area::new(ui.id().with("memory_inspected"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(egui::pos2(ax, plot.top()))
+            .pivot(pivot)
+            .interactable(false)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| inspected_tooltip(ui, s, &view.gcs, self.pinned.is_some()))
+            });
     }
 
     fn snapshots(&mut self, ui: &mut egui::Ui, view: &MemoryView) {
@@ -268,6 +332,23 @@ impl MemoryPanel {
     }
 }
 
+fn inspected_tooltip(ui: &mut egui::Ui, s: &MemorySample, gcs: &[GcEvent], pinned: bool) {
+    ui.label(theme::title(format_clock(s.timestamp)));
+    egui::Grid::new("memory_tip").num_columns(3).spacing([8.0, 2.0]).show(ui, |ui| {
+        for (label, color, get) in SERIES {
+            theme::swatch(ui, color);
+            ui.label(theme::muted(label));
+            ui.label(theme::mono(get(s).map_or("—".to_string(), format_mb)));
+            ui.end_row();
+        }
+    });
+    for gc in gcs.iter().filter(|g| (g.timestamp - s.timestamp).abs() <= GC_NEAR_MS) {
+        let (kind, color) = if gc.space == GcSpace::New { ("New", theme::BLUE) } else { ("Old", theme::RED) };
+        ui.label(egui::RichText::new(format!("GC {kind} às {}", format_clock(gc.timestamp))).size(12.0).color(color));
+    }
+    ui.label(theme::small(if pinned { "Clique no gráfico para soltar." } else { "Clique para fixar e pausar." }));
+}
+
 /// Series keys with their latest values, under the chart.
 fn legend(ui: &mut egui::Ui, view: &MemoryView) {
     let last = view.samples.last();
@@ -331,5 +412,58 @@ mod tests {
         assert_eq!(p, [2, 3]);
         toggle(&mut p, 2);
         assert_eq!(p, [3]);
+    }
+
+    fn samples(ts: &[Millis]) -> Vec<MemorySample> {
+        ts.iter()
+            .map(|&timestamp| MemorySample { timestamp, heap_usage: 1, heap_capacity: 2, external_usage: 3, rss: None })
+            .collect()
+    }
+
+    #[test]
+    fn spec_0008_ca_01_nearest_sample_picks_the_closest() {
+        let s = samples(&[0, 1000, 2000]);
+        assert_eq!(nearest_sample(&s, 1400).map(|s| s.timestamp), Some(1000));
+        assert_eq!(nearest_sample(&s, -50).map(|s| s.timestamp), Some(0));
+        assert_eq!(nearest_sample(&s, 9000).map(|s| s.timestamp), Some(2000));
+    }
+
+    #[test]
+    fn spec_0008_ca_02_nearest_sample_tie_goes_to_the_older() {
+        let s = samples(&[0, 1000]);
+        assert_eq!(nearest_sample(&s, 500).map(|s| s.timestamp), Some(0));
+    }
+
+    #[test]
+    fn spec_0008_ca_03_nearest_sample_of_nothing_is_none() {
+        assert!(nearest_sample(&[], 500).is_none());
+    }
+
+    #[test]
+    fn spec_0008_ca_04_click_pauses_and_pins_the_nearest_sample() {
+        let mut panel = MemoryPanel::default();
+        panel.click_chart(&samples(&[0, 1000, 2000]), 1700, 5000);
+        assert_eq!(panel.paused_at, Some(5000));
+        assert_eq!(panel.pinned, Some(2000));
+    }
+
+    #[test]
+    fn spec_0008_ca_05_resume_drops_the_pin_and_scrolls_again() {
+        let mut panel = MemoryPanel::default();
+        let s = samples(&[0, 1000]);
+        panel.click_chart(&s, 900, 5000);
+        panel.resume();
+        assert_eq!((panel.paused_at, panel.pinned), (None, None));
+        // A second click on the chart releases the pin too (SPEC-0008 section 6).
+        panel.click_chart(&s, 900, 5000);
+        panel.click_chart(&s, 100, 6000);
+        assert_eq!((panel.paused_at, panel.pinned), (None, None));
+    }
+
+    #[test]
+    fn spec_0008_click_without_samples_is_ignored() {
+        let mut panel = MemoryPanel::default();
+        panel.click_chart(&[], 900, 5000);
+        assert_eq!((panel.paused_at, panel.pinned), (None, None));
     }
 }
