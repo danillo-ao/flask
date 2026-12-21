@@ -14,14 +14,14 @@ Este índice **não** é imutável: atualize-o no mesmo PR que cria uma spec ou 
 | Spec | Título | Contexto | Status | Depende de | Alterada por |
 |---|---|---|---|---|---|
 | [SPEC-0001](SPEC-0001-ide-bridge.md) | Bridge entre VS Code e Flask | Bridge | Implementada | — | 0015 |
-| [SPEC-0002](SPEC-0002-debug-session-attachment.md) | Anexação à sessão de debug | Session | Implementada | 0001 | — |
+| [SPEC-0002](SPEC-0002-debug-session-attachment.md) | Anexação à sessão de debug | Session | Implementada | 0001 | 0019 |
 | [SPEC-0003](SPEC-0003-debug-console.md) | Debug console | Console | Implementada | 0002 | 0011 |
 | [SPEC-0004](SPEC-0004-network-inspector.md) | Inspetor de network | Network | Implementada | 0002 | — |
 | [SPEC-0005](SPEC-0005-cpu-profiler.md) | CPU profiler | CPU Profiler | Implementada | 0002 | — |
 | [SPEC-0006](SPEC-0006-memory-monitor.md) | Monitor de memória | Memory | Implementada | 0002 | 0008 |
 | [SPEC-0007](SPEC-0007-frame-performance.md) | Performance de frames | Performance | Implementada | 0002 | 0010 |
 | [SPEC-0008](SPEC-0008-memory-chart-inspection.md) | Inspeção do gráfico de memória por hover e clique | Memory | Implementada | 0006 | — |
-| [SPEC-0009](SPEC-0009-flutter-inspector.md) | Flutter inspector | Inspector | Implementada | 0002 | — |
+| [SPEC-0009](SPEC-0009-flutter-inspector.md) | Flutter inspector | Inspector | Implementada | 0002 | 0018, 0020 |
 | [SPEC-0010](SPEC-0010-enhanced-tracing-and-rebuild-stats.md) | Rastreamento aprimorado, rebuild stats e exportação de timeline | Performance | Proposta | 0007 | — |
 | [SPEC-0011](SPEC-0011-structured-logging.md) | Logging estruturado | Console | Proposta | 0003 | — |
 | [SPEC-0012](SPEC-0012-accessibility-audit.md) | Auditoria de acessibilidade pela árvore de semântica | Accessibility | Proposta | 0002 | — |
@@ -30,6 +30,9 @@ Este índice **não** é imutável: atualize-o no mesmo PR que cria uma spec ou 
 | [SPEC-0015](SPEC-0015-dtd-tools.md) | Ferramentas do Dart Tooling Daemon | DTD | Proposta | 0001 | — |
 | [SPEC-0016](SPEC-0016-shared-preferences.md) | Inspetor de shared_preferences | Shared Preferences | Proposta | 0002 | — |
 | [SPEC-0017](SPEC-0017-call-stack.md) | Call stack de isolates pausados | Call Stack | Proposta | 0002 | — |
+| [SPEC-0018](SPEC-0018-inspector-creation-location.md) | Local de criação dos widgets na árvore do inspector | Inspector | Proposta | 0009 | — |
+| [SPEC-0019](SPEC-0019-late-build-mode-detection.md) | Modo de build detectado depois da conexão | Session | Proposta | 0002 | — |
+| [SPEC-0020](SPEC-0020-inspector-preview-on-demand.md) | Prévia do widget sob demanda no inspector | Inspector | Proposta | 0009 | — |
 
 ## Ordem sugerida de implementação
 
