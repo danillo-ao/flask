@@ -73,7 +73,10 @@ impl Inner {
     }
 
     fn on_message(&self, text: &str) {
-        let Ok(Value::Object(m)) = serde_json::from_str::<Value>(text) else { return };
+        // A full widget tree (SPEC-0009) nests deeper than serde_json's default limit of 128.
+        let mut de = serde_json::Deserializer::from_str(text);
+        de.disable_recursion_limit();
+        let Ok(Value::Object(m)) = <Value as serde::Deserialize>::deserialize(&mut de) else { return };
         if let Some(Value::String(method)) = m.get("method") {
             if method == "streamNotify" {
                 let p = &m["params"];
