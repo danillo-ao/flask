@@ -22,7 +22,7 @@ Glossário único do projeto. Docs, specs, código, interface e conversas usam e
 | Token da bridge | `BridgeToken` | Bridge | Segredo aleatório gerado a cada execução do Flask, exigido no handshake. |
 | Localização de código | `SourceLocation` | Shared Kernel | Arquivo, linha e coluna para abrir no editor. |
 | Entrada de log | `LogEntry` | Console | Uma linha ou registro emitido pelo app alvo, com origem, nível, horário e isolate. |
-| Origem do log | `LogSource` | Console | `stdout`, `stderr`, `logging` (`dart:developer log`) ou `flutterError`; a SPEC-0011 propõe `gc` e `extension`. |
+| Origem do log | `LogSource` | Console | `stdout`, `stderr`, `logging` (`dart:developer log`), `flutterError`, `gc` ou `extension` (SPEC-0011). |
 | Avaliação | `Evaluation` | Console | Expressão Dart avaliada no isolate e seu resultado. |
 | Transação HTTP | `HttpTransaction` | Network | Uma requisição HTTP e sua resposta, com tempos, cabeçalhos e corpos. |
 | Gravação de network | `NetworkCapture` | Network | Coleta de transações de uma sessão, ligada ou pausada pelo usuário. |
