@@ -195,9 +195,9 @@ impl PerformanceService {
             while let Some(event) = rx.recv().await {
                 let published = this.lock().get_mut(&key).and_then(|p| match event {
                     FlutterEvent::Frame(frame) => p.timeline.record(frame),
-                    // Counts arriving while counting is off belong to another client of the app.
-                    FlutterEvent::Rebuilds(r) if p.rebuilds.enabled => Some(p.rebuilds.record(&key, r)),
-                    FlutterEvent::Rebuilds(_) => None,
+                    // Recorded whatever `enabled` says: the app sends the first event, the only one with
+                    // every location, before it answers the call that switches counting on.
+                    FlutterEvent::Rebuilds(r) => Some(p.rebuilds.record(&key, r)),
                 });
                 if let Some(e) = published {
                     this.bus.publish(e);

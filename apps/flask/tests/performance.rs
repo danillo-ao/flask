@@ -283,7 +283,8 @@ async fn spec_0010_ca_10_profile_session_never_calls_track_rebuild_dirty_widgets
 
 /// Manual: run `flutter run -d macos --dart-define=FLASK_SCREEN=counter` (debug) in `fixtures/sample_app`,
 /// then `FLASK_VM_SERVICE_URI=<ws uri> cargo test --test performance spec_0010_ca_07 -- --ignored`
-/// and press the counter's button while the test waits.
+/// and press the counter's button while the test waits. Use a fresh app: it sends the widget
+/// locations only the first time rebuild counting is switched on.
 #[tokio::test]
 #[ignore = "needs fixtures/sample_app running in debug and a tap on the counter"]
 async fn spec_0010_ca_07_sample_app_counter_shows_rebuilds_in_the_last_frame() {
@@ -308,15 +309,30 @@ async fn spec_0010_ca_07_sample_app_counter_shows_rebuilds_in_the_last_frame() {
     .await;
     tokio::time::sleep(Duration::from_millis(500)).await; // initial switch states
     perf.set_rebuild_counting(&id, true).await;
-    for _ in 0..30 {
+    // The next frame without rebuilds clears the last frame ~50 ms after the tap: poll fast.
+    for _ in 0..3_000 {
         let rows = perf.view(&id).rebuilds;
         if rows
             .iter()
-            .any(|r| r.last_frame >= 1 && r.location.as_ref().is_some_and(|l| l.location.uri.ends_with("main.dart")))
+            // Total 1 is the rebuild of everything that switching counting on causes; 2 needs the tap.
+            .any(|r| {
+                r.last_frame >= 1
+                    && r.total >= 2
+                    && r.location.as_ref().is_some_and(|l| l.location.uri.ends_with("main.dart"))
+            })
         {
             return;
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    panic!("no rebuild counted for the counter in 30 s");
+    panic!("no rebuild counted for the counter in 30 s: {:?}", perf.view(&id).rebuilds);
+}
+
+#[tokio::test]
+async fn spec_0010_ca_03_locations_sent_before_the_switch_answers_are_kept() {
+    // The app publishes the first event, the only one with locations, before answering the call.
+    let r = rig(Some(60.0), true).await;
+    r.vm.push_event("Extension", rebuilt_event(json!([1, 3]), json!({"file:///p/lib/a.dart": [1, 10, 4]})));
+    wait_until("recorded", || async { !r.perf.view(&r.id).rebuilds.is_empty() }).await;
+    assert_eq!(r.perf.view(&r.id).rebuilds[0].location.as_ref().map(|l| l.location.line), Some(10));
 }
