@@ -30,8 +30,8 @@ Este índice **não** é imutável: atualize-o no mesmo PR que cria uma spec ou 
 | [SPEC-0015](SPEC-0015-dtd-tools.md) | Ferramentas do Dart Tooling Daemon | DTD | Proposta | 0001 | — |
 | [SPEC-0016](SPEC-0016-shared-preferences.md) | Inspetor de shared_preferences | Shared Preferences | Proposta | 0002 | — |
 | [SPEC-0017](SPEC-0017-call-stack.md) | Call stack de isolates pausados | Call Stack | Implementada | 0002 | — |
-| [SPEC-0018](SPEC-0018-inspector-creation-location.md) | Local de criação dos widgets na árvore do inspector | Inspector | Proposta | 0009 | — |
-| [SPEC-0019](SPEC-0019-late-build-mode-detection.md) | Modo de build detectado depois da conexão | Session | Proposta | 0002 | — |
+| [SPEC-0018](SPEC-0018-inspector-creation-location.md) | Local de criação dos widgets na árvore do inspector | Inspector | Implementada | 0009 | — |
+| [SPEC-0019](SPEC-0019-late-build-mode-detection.md) | Modo de build detectado depois da conexão | Session | Implementada | 0002 | — |
 | [SPEC-0020](SPEC-0020-inspector-preview-on-demand.md) | Prévia do widget sob demanda no inspector | Inspector | Proposta | 0009 | — |
 
 ## Ordem sugerida de implementação

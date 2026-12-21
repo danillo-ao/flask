@@ -12,6 +12,7 @@ Glossário único do projeto. Docs, specs, código, interface e conversas usam e
 | URI do VM Service | `VmServiceUri` | Session | Endereço WebSocket do VM Service recebido do IDE. Sempre aponta para o DDS. |
 | DDS | — | Session | Dart Development Service. Proxy que permite vários clientes no mesmo VM Service. |
 | Modo de build | `BuildMode` | Session | `debug`, `profile` ou `release`. O Flask só funciona nos dois primeiros. |
+| Modo de build alterado | `BuildModeChanged` | Session | Evento publicado quando uma sessão conectada como `profile` passa a `debug`, porque o framework registrou `ext.flutter.debugPaint` depois do handshake ([SPEC-0019](../../specs/SPEC-0019-late-build-mode-detection.md)). |
 | Isolate | `IsolateRef` | Shared Kernel | Unidade de execução isolada da Dart VM, com heap próprio. |
 | Isolate principal | `mainIsolate` | Session | O isolate que roda a UI do Flutter (`main`). Alvo padrão das ferramentas. |
 | Stream (do VM Service) | `VmStream` | Session | Canal de eventos do VM Service: `Isolate`, `Debug`, `GC`, `Stdout`, `Stderr`, `Logging`, `Extension`, `Timeline`. |

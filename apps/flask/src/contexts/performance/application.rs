@@ -139,6 +139,13 @@ impl PerformanceService {
                         }
                         this.spawn_probe(session_id.clone(), false);
                     }
+                    // SPEC-0019: switches read before the extensions existed are re-read.
+                    Some(SessionEvent::BuildModeChanged { session_id, build_mode: BuildMode::Debug }) => {
+                        if let Some(p) = this.lock().get_mut(session_id) {
+                            p.debug = true;
+                        }
+                        this.spawn_probe(session_id.clone(), false);
+                    }
                     Some(SessionEvent::Disconnected { session_id }) => {
                         if let Some(p) = this.lock().get_mut(session_id) {
                             p.connected = false;

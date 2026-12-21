@@ -9,17 +9,50 @@ pub enum BuildMode {
     Profile,
 }
 
+/// Registered only in debug builds (SPEC-0002 section 7, step 6).
+pub const DEBUG_EXTENSION: &str = "ext.flutter.debugPaint";
+
 /// Events published by Session.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionEvent {
-    Discovered { session_id: SessionId, name: String },
-    Connected { session_id: SessionId, build_mode: BuildMode, main_isolate: IsolateRef },
-    ConnectionFailed { session_id: SessionId, reason: String },
-    IsolateStarted { session_id: SessionId, isolate: IsolateRef },
-    IsolateExited { session_id: SessionId, isolate: IsolateRef },
-    IsolateReloaded { session_id: SessionId, isolate: IsolateRef },
-    MainIsolateChanged { session_id: SessionId, previous: Option<IsolateRef>, current: IsolateRef },
-    Disconnected { session_id: SessionId },
+    Discovered {
+        session_id: SessionId,
+        name: String,
+    },
+    Connected {
+        session_id: SessionId,
+        build_mode: BuildMode,
+        main_isolate: IsolateRef,
+    },
+    ConnectionFailed {
+        session_id: SessionId,
+        reason: String,
+    },
+    IsolateStarted {
+        session_id: SessionId,
+        isolate: IsolateRef,
+    },
+    IsolateExited {
+        session_id: SessionId,
+        isolate: IsolateRef,
+    },
+    IsolateReloaded {
+        session_id: SessionId,
+        isolate: IsolateRef,
+    },
+    MainIsolateChanged {
+        session_id: SessionId,
+        previous: Option<IsolateRef>,
+        current: IsolateRef,
+    },
+    /// SPEC-0019: a session connected as `profile` turned out to be `debug`.
+    BuildModeChanged {
+        session_id: SessionId,
+        build_mode: BuildMode,
+    },
+    Disconnected {
+        session_id: SessionId,
+    },
 }
 
 /// VM Service address, normalized to `ws(s)://host[:port]/<auth>/ws`.
@@ -221,6 +254,21 @@ impl DebugSession {
         }
     }
 
+    /// SPEC-0019: the framework registered a service extension after the handshake.
+    /// Only `ext.flutter.debugPaint` on the main isolate of a `profile` session matters.
+    pub fn service_extension_added(&mut self, isolate_id: &str, extension: &str) -> Vec<SessionEvent> {
+        let on_main = self.main.as_ref().is_some_and(|m| m.id == isolate_id);
+        if self.state != DebugSessionState::Connected
+            || self.build_mode != Some(BuildMode::Profile)
+            || !on_main
+            || extension != DEBUG_EXTENSION
+        {
+            return vec![];
+        }
+        self.build_mode = Some(BuildMode::Debug);
+        vec![SessionEvent::BuildModeChanged { session_id: self.session_id.clone(), build_mode: BuildMode::Debug }]
+    }
+
     pub fn disconnect(&mut self) -> Vec<SessionEvent> {
         if self.state == DebugSessionState::Disconnected {
             return vec![];
@@ -238,10 +286,42 @@ mod tests {
         IsolateRef { id: id.into(), name: name.into() }
     }
     fn connected() -> DebugSession {
+        connected_as(BuildMode::Debug)
+    }
+    fn connected_as(mode: BuildMode) -> DebugSession {
         let mut s = DebugSession::new(SessionId("s".into()), "app".into(), None);
         s.start_connecting(VmServiceUri::parse("http://127.0.0.1:1/x=/").unwrap());
-        s.connect("4.0".into(), vec![iso("1", "main")], BuildMode::Debug);
+        s.connect("4.0".into(), vec![iso("1", "main")], mode);
         s
+    }
+
+    #[test]
+    fn spec_0019_ca_01_debug_paint_on_main_turns_profile_into_debug() {
+        let mut s = connected_as(BuildMode::Profile);
+        let ev = s.service_extension_added("1", DEBUG_EXTENSION);
+        assert_eq!(
+            ev,
+            vec![SessionEvent::BuildModeChanged { session_id: SessionId("s".into()), build_mode: BuildMode::Debug }]
+        );
+        assert_eq!(s.build_mode(), Some(BuildMode::Debug));
+    }
+
+    #[test]
+    fn spec_0019_ca_02_other_extension_or_isolate_changes_nothing() {
+        let mut s = connected_as(BuildMode::Profile);
+        s.isolate_started(iso("2", "worker"));
+        assert!(s.service_extension_added("1", "ext.flutter.inspector.show").is_empty());
+        assert!(s.service_extension_added("2", DEBUG_EXTENSION).is_empty());
+        assert_eq!(s.build_mode(), Some(BuildMode::Profile));
+    }
+
+    #[test]
+    fn spec_0019_ca_03_debug_session_publishes_nothing() {
+        let mut s = connected();
+        assert!(s.service_extension_added("1", DEBUG_EXTENSION).is_empty());
+        let mut gone = connected_as(BuildMode::Profile);
+        gone.disconnect();
+        assert!(gone.service_extension_added("1", DEBUG_EXTENSION).is_empty());
     }
 
     #[test]

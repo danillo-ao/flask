@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Status | Proposta |
+| Status | Implementada |
 | Contexto | Session |
 | Criada em | 2026-12-20 |
 | Depende de | SPEC-0002 |

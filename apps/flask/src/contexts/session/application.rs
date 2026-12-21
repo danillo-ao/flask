@@ -65,6 +65,11 @@ pub enum VmIsolateEvent {
     Exited(String),
     /// Hot reload finished on the isolate.
     Reloaded(IsolateRef),
+    /// `ServiceExtensionAdded`: the isolate registered `extension`.
+    ExtensionAdded {
+        isolate_id: String,
+        extension: String,
+    },
 }
 
 /// Result of handshake steps 1-4 (SPEC-0002 section 7).
@@ -370,6 +375,9 @@ impl SessionService {
             VmIsolateEvent::Started(iso) => session.isolate_started(iso),
             VmIsolateEvent::Exited(iso_id) => session.isolate_exited(&iso_id),
             VmIsolateEvent::Reloaded(iso) => session.isolate_reloaded(&iso.id),
+            VmIsolateEvent::ExtensionAdded { isolate_id, extension } => {
+                session.service_extension_added(&isolate_id, &extension)
+            }
         };
         self.publish(events);
     }

@@ -144,6 +144,9 @@ impl InspectorService {
                         }
                         this.spawn_load(session_id.clone());
                     }
+                    Some(SessionEvent::BuildModeChanged { session_id, build_mode: BuildMode::Debug }) => {
+                        this.on_debug_detected(session_id)
+                    }
                     Some(SessionEvent::Disconnected { session_id }) => this.on_disconnected(session_id),
                     _ => {}
                 }
@@ -185,6 +188,16 @@ impl InspectorService {
             self.spawn_inspect_watch(id.clone());
             self.spawn_load(id.clone());
         }
+    }
+
+    /// SPEC-0019 CA-04: the same debug-only start as a debug `Connected`.
+    fn on_debug_detected(self: &Arc<Self>, id: &SessionId) {
+        match self.lock().get_mut(id) {
+            Some(i) if i.connected && !i.debug => i.debug = true,
+            _ => return,
+        }
+        self.spawn_inspect_watch(id.clone());
+        self.spawn_load(id.clone());
     }
 
     fn on_disconnected(self: &Arc<Self>, id: &SessionId) {

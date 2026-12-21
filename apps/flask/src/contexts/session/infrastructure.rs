@@ -4,6 +4,7 @@ use super::application::{
     StreamEvent, VmCallError, VmChannel, VmHandshake, VmIsolateEvent, VmIsolateProbe, VmServiceConnection,
     VmServiceConnectionError, VmServiceGateway,
 };
+use super::domain::DEBUG_EXTENSION;
 use crate::shared_kernel::IsolateRef;
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
@@ -199,6 +200,12 @@ async fn translate_isolate_events(inner: Arc<Inner>) {
             (Some("IsolateReload"), Some(i)) => {
                 let _ = inner.isolate_events.send(VmIsolateEvent::Reloaded(i));
             }
+            (Some("ServiceExtensionAdded"), Some(i)) => {
+                if let Some(extension) = ev["extensionRPC"].as_str() {
+                    let ext = VmIsolateEvent::ExtensionAdded { isolate_id: i.id, extension: extension.into() };
+                    let _ = inner.isolate_events.send(ext);
+                }
+            }
             (Some("IsolateReload"), None) => {
                 // Newer VMs report reloads per isolate group, not per isolate.
                 let group = ev["isolateGroup"]["id"].as_str().map(str::to_string);
@@ -253,7 +260,7 @@ impl VmServiceConnection for VmServiceClient {
             runnable: iso["runnable"].as_bool().unwrap_or(false),
             debug_service_extensions: iso["extensionRPCs"]
                 .as_array()
-                .is_some_and(|a| a.iter().any(|v| v == "ext.flutter.debugPaint")),
+                .is_some_and(|a| a.iter().any(|v| v == DEBUG_EXTENSION)),
         })
     }
 

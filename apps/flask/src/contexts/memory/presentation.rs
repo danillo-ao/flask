@@ -70,7 +70,15 @@ pub struct MemoryPanel {
 
 impl Default for MemoryPanel {
     fn default() -> Self {
-        Self { window_s: 60, paused_at: None, pinned: None, gc_before: true, compare: false, picked: vec![], search: String::new() }
+        Self {
+            window_s: 60,
+            paused_at: None,
+            pinned: None,
+            gc_before: true,
+            compare: false,
+            picked: vec![],
+            search: String::new(),
+        }
     }
 }
 
@@ -170,7 +178,8 @@ impl MemoryPanel {
         let last = view.samples.iter().position(|s| s.timestamp > end).map_or(view.samples.len(), |i| i + 1);
         let visible: Vec<&MemorySample> = view.samples[first..last].iter().collect();
         let target =
-            visible.iter().flat_map(|s| SERIES.iter().filter_map(|(_, _, get)| get(s))).max().unwrap_or(1).max(1) as f32
+            visible.iter().flat_map(|s| SERIES.iter().filter_map(|(_, _, get)| get(s))).max().unwrap_or(1).max(1)
+                as f32
                 * 1.1;
         // Ease the Y scale too, so a new peak (or one leaving the window) doesn't snap the lines.
         let top = ui.ctx().animate_value_with_time(ui.id().with("memory_chart_top"), target, 0.35);
@@ -246,7 +255,8 @@ impl MemoryPanel {
         }
         // Card beside the line, on whichever side has room; it stays put while pinned.
         let right_side = sx < plot.center().x;
-        let (pivot, ax) = if right_side { (egui::Align2::LEFT_TOP, sx + 10.0) } else { (egui::Align2::RIGHT_TOP, sx - 10.0) };
+        let (pivot, ax) =
+            if right_side { (egui::Align2::LEFT_TOP, sx + 10.0) } else { (egui::Align2::RIGHT_TOP, sx - 10.0) };
         egui::Area::new(ui.id().with("memory_inspected"))
             .order(egui::Order::Tooltip)
             .fixed_pos(egui::pos2(ax, plot.top()))

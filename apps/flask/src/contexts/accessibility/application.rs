@@ -88,6 +88,11 @@ impl AccessibilityService {
                             e.main = current.clone();
                         }
                     }
+                    Some(SessionEvent::BuildModeChanged { session_id, build_mode: BuildMode::Debug }) => {
+                        if let Some(e) = this.lock().get_mut(session_id) {
+                            e.debug = true;
+                        }
+                    }
                     Some(SessionEvent::Disconnected { session_id }) => {
                         if let Some(e) = this.lock().get_mut(session_id) {
                             e.connected = false;

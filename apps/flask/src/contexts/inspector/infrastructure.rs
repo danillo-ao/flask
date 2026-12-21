@@ -131,8 +131,7 @@ impl InspectorGateway for VmInspectorGateway {
     ) -> Result<WidgetNode, String> {
         let g = group.0.as_str();
         let summary = if summary_only { "true" } else { "false" };
-        let params =
-            [("groupName", g), ("isSummaryTree", summary), ("withPreviews", "false"), ("fullDetails", "false")];
+        let params = [("groupName", g), ("isSummaryTree", summary), ("withPreviews", "false"), ("fullDetails", "true")];
         let r = match self.ext(id, isolate_id, "ext.flutter.inspector.getRootWidgetTree", &params).await {
             Ok(r) => r,
             // CA-02: older frameworks only have the summary and full root extensions.
