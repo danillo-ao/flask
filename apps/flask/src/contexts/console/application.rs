@@ -1,10 +1,12 @@
-//! Casos de uso do debug console (SPEC-0003).
-use super::domain::{ConsoleLog, Evaluation, EvaluationState, LogEntry, LogLevel, LogRecord, LogSource, StackFrame};
+//! Casos de uso do debug console (SPEC-0003, SPEC-0011).
+use super::domain::{
+    ConsoleLog, Evaluation, EvaluationState, LogEntry, LogLevel, LogRecord, LogSource, StackFrame, StructuredValue,
+};
 use crate::contexts::bridge::public::BridgeEvent;
 use crate::contexts::session::public::SessionEvent;
 use crate::shared_kernel::{EventBus, IsolateRef, SessionId, as_event};
 use async_trait::async_trait;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -16,17 +18,24 @@ pub enum EvaluationOutcome {
     Failed(String),
 }
 
-/// Anticorruption port over the VM Service (SPEC-0003 section 7).
+/// The session's current main isolate, read when an event names no isolate.
+pub type MainIsolate = Arc<dyn Fn() -> IsolateRef + Send + Sync>;
+
+/// Anticorruption port over the VM Service (SPEC-0003 and SPEC-0011 section 7).
 #[async_trait]
 pub trait ConsoleGateway: Send + Sync {
-    /// Starts collecting the app output of `id`; one record per entry. Ends
-    /// when the session's connection ends. `main_isolate_name` labels records
-    /// whose event names no isolate.
-    fn collect(
+    /// Starts collecting the app output of every isolate of `id`; one record
+    /// per entry. Ends when the session's connection ends.
+    fn collect(&self, id: &SessionId, main_isolate: MainIsolate) -> mpsc::UnboundedReceiver<LogRecord>;
+
+    /// Fields of a Dart object; `None` when it is no longer available
+    /// (collected, expired, RPC error or timeout).
+    async fn expand_object(
         &self,
         id: &SessionId,
-        main_isolate_name: Arc<dyn Fn() -> String + Send + Sync>,
-    ) -> mpsc::UnboundedReceiver<LogRecord>;
+        isolate_id: &str,
+        object_id: &str,
+    ) -> Option<Vec<(String, StructuredValue)>>;
 
     /// Evaluates `expression` in the root library of `isolate_id`.
     /// Never fails: every failure is an `EvaluationOutcome::Failed`.
@@ -40,17 +49,33 @@ pub struct ConsoleFilter {
     pub sources: HashSet<LogSource>,
     /// Case-insensitive substring of message, error or logger name.
     pub text: String,
+    /// Isolate ids; empty = all.
+    pub isolates: HashSet<String>,
+    /// Logger names; empty = all. When set, only `logging` entries can match.
+    pub loggers: HashSet<String>,
 }
 
 impl Default for ConsoleFilter {
     fn default() -> Self {
-        Self { min_level: LogLevel::Finest, sources: LogSource::ALL.into_iter().collect(), text: String::new() }
+        Self {
+            min_level: LogLevel::Finest,
+            sources: LogSource::ALL.into_iter().filter(|s| s.shown_by_default()).collect(),
+            text: String::new(),
+            isolates: HashSet::new(),
+            loggers: HashSet::new(),
+        }
     }
 }
 
 impl ConsoleFilter {
     pub fn matches(&self, e: &LogEntry) -> bool {
         if e.level.value() < self.min_level.value() || !self.sources.contains(&e.source) {
+            return false;
+        }
+        if !self.isolates.is_empty() && !self.isolates.contains(&e.isolate_id) {
+            return false;
+        }
+        if !self.loggers.is_empty() && !e.logger_name.as_ref().is_some_and(|n| self.loggers.contains(n)) {
             return false;
         }
         if self.text.is_empty() {
@@ -70,6 +95,20 @@ pub struct ConsoleView {
     pub total_count: usize,
     pub dropped_count: usize,
     pub filter: ConsoleFilter,
+    /// Isolates seen in the session, in order of their first entry.
+    pub isolates: Vec<IsolateRef>,
+    /// Ids of isolates that exited; their entries stay in the buffer.
+    pub exited_isolates: HashSet<String>,
+    /// Logger names seen in the session.
+    pub loggers: Vec<String>,
+}
+
+/// State of an on-demand object expansion (SPEC-0011 section 6).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Expansion {
+    Loading,
+    Loaded(Vec<(String, StructuredValue)>),
+    Unavailable,
 }
 
 #[derive(Clone, Debug)]
@@ -86,6 +125,23 @@ struct Console {
     filter: ConsoleFilter,
     evaluations: Vec<(u64, Evaluation)>,
     collecting: Option<JoinHandle<()>>,
+    isolates: Vec<IsolateRef>,
+    exited: HashSet<String>,
+    loggers: BTreeSet<String>,
+    /// Keyed by (isolate id, object id).
+    expansions: HashMap<(String, String), Expansion>,
+}
+
+impl Console {
+    fn append(&mut self, record: LogRecord) -> super::domain::ConsoleEvent {
+        if !self.isolates.iter().any(|i| i.id == record.isolate_id) {
+            self.isolates.push(IsolateRef { id: record.isolate_id.clone(), name: record.isolate.clone() });
+        }
+        if let Some(n) = &record.logger_name {
+            self.loggers.insert(n.clone());
+        }
+        self.log.append(record)
+    }
 }
 
 #[derive(Default)]
@@ -126,6 +182,11 @@ impl ConsoleService {
                             *c.main.lock().expect("main poisoned") = current.clone();
                         }
                     }
+                    Some(SessionEvent::IsolateExited { session_id, isolate }) => {
+                        if let Some(c) = this.lock().consoles.get_mut(session_id) {
+                            c.exited.insert(isolate.id.clone());
+                        }
+                    }
                     Some(SessionEvent::Disconnected { session_id }) => {
                         if let Some(t) = this.lock().consoles.get_mut(session_id).and_then(|c| c.collecting.take()) {
                             t.abort();
@@ -152,12 +213,11 @@ impl ConsoleService {
         }
         let main = Arc::new(Mutex::new(main.clone()));
         let name_of = main.clone();
-        let mut records =
-            self.gateway.collect(id, Arc::new(move || name_of.lock().expect("main poisoned").name.clone()));
+        let mut records = self.gateway.collect(id, Arc::new(move || name_of.lock().expect("main poisoned").clone()));
         let (this, sid) = (self.clone(), id.clone());
         let task = tokio::spawn(async move {
             while let Some(record) = records.recv().await {
-                let event = this.lock().consoles.get_mut(&sid).map(|c| c.log.append(record));
+                let event = this.lock().consoles.get_mut(&sid).map(|c| c.append(record));
                 if let Some(e) = event {
                     this.bus.publish(e);
                 }
@@ -171,6 +231,10 @@ impl ConsoleService {
                 filter: ConsoleFilter::default(),
                 evaluations: vec![],
                 collecting: Some(task),
+                isolates: vec![],
+                exited: HashSet::new(),
+                loggers: BTreeSet::new(),
+                expansions: HashMap::new(),
             },
         );
     }
@@ -183,6 +247,35 @@ impl ConsoleService {
             total_count: c.log.len(),
             dropped_count: c.log.dropped_count(),
             filter: c.filter.clone(),
+            isolates: c.isolates.clone(),
+            exited_isolates: c.exited.clone(),
+            loggers: c.loggers.iter().cloned().collect(),
+        }
+    }
+
+    pub fn expansion(&self, id: &SessionId, isolate_id: &str, object_id: &str) -> Option<Expansion> {
+        let s = self.lock();
+        s.consoles.get(id)?.expansions.get(&(isolate_id.to_string(), object_id.to_string())).cloned()
+    }
+
+    /// `getObject` in the entry's isolate; a second request while one is
+    /// loaded or loading does nothing.
+    pub async fn expand_object(&self, id: &SessionId, isolate_id: &str, object_id: &str) {
+        let key = (isolate_id.to_string(), object_id.to_string());
+        {
+            let mut s = self.lock();
+            let Some(c) = s.consoles.get_mut(id) else { return };
+            if matches!(c.expansions.get(&key), Some(Expansion::Loading | Expansion::Loaded(_))) {
+                return;
+            }
+            c.expansions.insert(key.clone(), Expansion::Loading);
+        }
+        let result = match self.gateway.expand_object(id, isolate_id, object_id).await {
+            Some(fields) => Expansion::Loaded(fields),
+            None => Expansion::Unavailable,
+        };
+        if let Some(c) = self.lock().consoles.get_mut(id) {
+            c.expansions.insert(key, result);
         }
     }
 
@@ -209,7 +302,10 @@ impl ConsoleService {
     }
 
     pub fn clear(&self, id: &SessionId) {
-        let event = self.lock().consoles.get_mut(id).map(|c| c.log.clear());
+        let event = self.lock().consoles.get_mut(id).map(|c| {
+            c.expansions.clear();
+            c.log.clear()
+        });
         if let Some(e) = event {
             self.bus.publish(e);
         }
