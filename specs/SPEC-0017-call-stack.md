@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Status | Proposta |
+| Status | Implementada |
 | Contexto | Call Stack |
 | Criada em | 2026-12-19 |
 | Depende de | SPEC-0002 |

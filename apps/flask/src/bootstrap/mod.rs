@@ -8,12 +8,18 @@ use crate::contexts::app_size::presentation::AppSizePanel;
 use crate::contexts::bridge::application::BridgeService;
 use crate::contexts::bridge::infrastructure::{FileDiscoveryStore, SecureTokenGenerator, WebSocketBridgeTransport};
 use crate::contexts::bridge::presentation as bridge_ui;
+use crate::contexts::call_stack::application::CallStackService;
+use crate::contexts::call_stack::infrastructure::VmCallStackGateway;
+use crate::contexts::call_stack::presentation::CallStackPanel;
 use crate::contexts::console::application::ConsoleService;
 use crate::contexts::console::infrastructure::{VmConsoleGateway, lookup_in};
 use crate::contexts::console::presentation::ConsolePanel;
 use crate::contexts::cpu_profiler::application::{CpuProfilerService, MAX_RECORDING};
 use crate::contexts::cpu_profiler::infrastructure::VmCpuGateway;
 use crate::contexts::cpu_profiler::presentation::CpuPanel;
+use crate::contexts::deep_links::application::DeepLinksService;
+use crate::contexts::deep_links::infrastructure::FlutterCliAnalyzer;
+use crate::contexts::deep_links::presentation::DeepLinksPanel;
 use crate::contexts::inspector::application::InspectorService;
 use crate::contexts::inspector::infrastructure::VmInspectorGateway;
 use crate::contexts::inspector::presentation::InspectorPanel;
@@ -49,6 +55,8 @@ struct Services {
     inspector: Arc<InspectorService>,
     accessibility: Arc<AccessibilityService>,
     app_size: Arc<AppSizeService>,
+    deep_links: Arc<DeepLinksService>,
+    call_stack: Arc<CallStackService>,
 }
 
 /// Wires every context to the bus and starts the bridge.
@@ -67,9 +75,14 @@ async fn compose() -> Result<Services, String> {
         bus.clone(),
     );
     let inspector = InspectorService::new(Arc::new(VmInspectorGateway::new(channels.clone())), bus.clone());
-    let accessibility =
-        AccessibilityService::new(Arc::new(VmAccessibilityGateway::new(channels)), Arc::new(SystemClock), bus.clone());
+    let accessibility = AccessibilityService::new(
+        Arc::new(VmAccessibilityGateway::new(channels.clone())),
+        Arc::new(SystemClock),
+        bus.clone(),
+    );
     let app_size = AppSizeService::new(Arc::new(LocalSizeFileReader));
+    let deep_links = DeepLinksService::new(Arc::new(FlutterCliAnalyzer::default()), Arc::new(SystemClock));
+    let call_stack = CallStackService::new(Arc::new(VmCallStackGateway::new(channels)), bus.clone());
     let bridge = BridgeService::new(
         Arc::new(WebSocketBridgeTransport::default()),
         Arc::new(FileDiscoveryStore::new(FileDiscoveryStore::default_dir()?)),
@@ -86,8 +99,22 @@ async fn compose() -> Result<Services, String> {
     performance.start();
     inspector.start();
     accessibility.start();
+    call_stack.start();
     bridge.start().await?;
-    Ok(Services { bridge, sessions, console, network, cpu, memory, performance, inspector, accessibility, app_size })
+    Ok(Services {
+        bridge,
+        sessions,
+        console,
+        network,
+        cpu,
+        memory,
+        performance,
+        inspector,
+        accessibility,
+        app_size,
+        deep_links,
+        call_stack,
+    })
 }
 
 #[derive(PartialEq)]
@@ -100,6 +127,8 @@ enum Tab {
     Inspector,
     Accessibility,
     AppSize,
+    DeepLinks,
+    CallStack,
 }
 
 struct FlaskApp {
@@ -114,10 +143,12 @@ struct FlaskApp {
     inspector: InspectorPanel,
     accessibility: AccessibilityPanel,
     app_size: AppSizePanel,
+    deep_links: DeepLinksPanel,
+    call_stack: CallStackPanel,
 }
 
 impl Tab {
-    const ALL: [(Tab, &'static str, theme::Icon); 8] = [
+    const ALL: [(Tab, &'static str, theme::Icon); 10] = [
         (Tab::Console, "Debug console", theme::Icon::Terminal),
         (Tab::Network, "Requisições", theme::Icon::Network),
         (Tab::Cpu, "CPU", theme::Icon::Cpu),
@@ -126,6 +157,8 @@ impl Tab {
         (Tab::Inspector, "Flutter Inspector", theme::Icon::Smartphone),
         (Tab::Accessibility, "Acessibilidade", theme::Icon::Accessibility),
         (Tab::AppSize, "App Size", theme::Icon::Package),
+        (Tab::DeepLinks, "Deep Links", theme::Icon::Link),
+        (Tab::CallStack, "Call Stack", theme::Icon::Layers),
     ];
 }
 
@@ -198,6 +231,10 @@ impl eframe::App for FlaskApp {
             if self.tab == Tab::AppSize {
                 return self.app_size.show(ui, &self.svc.app_size); // works on local files, no session (SPEC-0013)
             }
+            if self.tab == Tab::DeepLinks {
+                let project = active.and_then(|s| s.workspace_folder.as_deref());
+                return self.deep_links.show(ui, &self.svc.deep_links, project); // reads the project folder (SPEC-0014)
+            }
             let Some(id) = snap.active_id.as_ref() else {
                 if bridge.connected() || !snap.sessions.is_empty() {
                     session_ui::empty(ui);
@@ -222,7 +259,8 @@ impl eframe::App for FlaskApp {
                     let debug = active.is_some_and(|s| s.build_mode == Some(BuildMode::Debug));
                     self.accessibility.show(ui, &self.svc.accessibility, id, debug);
                 }
-                Tab::AppSize => {}
+                Tab::AppSize | Tab::DeepLinks => {}
+                Tab::CallStack => self.call_stack.show(ui, &self.svc.call_stack, id),
                 Tab::Cpu => {
                     let debug = active.is_some_and(|s| s.build_mode == Some(BuildMode::Debug));
                     self.cpu.show(ui, &self.svc.cpu, id, debug);
@@ -240,6 +278,7 @@ impl eframe::App for FlaskApp {
         self.svc.memory.stop();
         self.svc.performance.stop();
         self.svc.inspector.stop();
+        self.svc.call_stack.stop();
         self.rt.block_on(self.svc.accessibility.stop()); // no semantics handle outlives Flask (SPEC-0012)
         self.rt.block_on(self.svc.bridge.stop());
     }
@@ -283,6 +322,8 @@ pub fn run() -> eframe::Result {
                 inspector: InspectorPanel::default(),
                 accessibility: AccessibilityPanel::default(),
                 app_size: AppSizePanel::default(),
+                deep_links: DeepLinksPanel::default(),
+                call_stack: CallStackPanel::default(),
             }))
         }),
     )
