@@ -2,9 +2,10 @@
 mod support;
 
 use flask::contexts::bridge::public::BridgeEvent;
+use flask::contexts::performance::application::ExportStatus;
 use flask::contexts::performance::application::{FrameTrace, PerformanceService};
-use flask::contexts::performance::domain::Overlay;
-use flask::contexts::performance::infrastructure::VmPerformanceGateway;
+use flask::contexts::performance::domain::{Overlay, TracingOption};
+use flask::contexts::performance::infrastructure::{AtomicFile, VmPerformanceGateway};
 use flask::contexts::session::application::{SessionService, SessionStatus, VmChannels};
 use flask::contexts::session::infrastructure::VmServiceGatewayImpl;
 use flask::shared_kernel::{EventBus, SessionId};
@@ -19,9 +20,13 @@ struct Rig {
     id: SessionId,
 }
 
-/// `fps`: `None` makes `_flutter.getDisplayRefreshRate` fail. `debug_paint`: whether the extension is registered.
+/// `fps`: `None` makes `_flutter.getDisplayRefreshRate` fail. `debug_paint`: whether the extension is
+/// registered, which is also what makes the session debug (without it the app is in profile).
 async fn rig(fps: Option<f64>, debug_paint: bool) -> Rig {
     let (vm, bus) = (FakeVm::start().await, EventBus::default());
+    if !debug_paint {
+        vm.state.lock().unwrap().extension_rpcs.clear();
+    }
     vm.set_custom(move |m, p| match m {
         "_flutter.listViews" => Some(Ok(json!({"type": "FlutterViewList", "views": [{"type": "FlutterView", "id": "_flutterView/1"}]}))),
         "_flutter.getDisplayRefreshRate" => {
@@ -38,7 +43,8 @@ async fn rig(fps: Option<f64>, debug_paint: bool) -> Rig {
     });
     let sessions = SessionService::new(Arc::new(VmServiceGatewayImpl::default()), bus.clone(), Duration::from_secs(5));
     let channels: Arc<dyn VmChannels> = sessions.clone();
-    let perf = PerformanceService::new(Arc::new(VmPerformanceGateway::new(channels)), bus.clone());
+    let perf =
+        PerformanceService::new(Arc::new(VmPerformanceGateway::new(channels)), Arc::new(AtomicFile), bus.clone());
     sessions.start();
     perf.start();
     let id = SessionId("a".into());
@@ -48,14 +54,10 @@ async fn rig(fps: Option<f64>, debug_paint: bool) -> Rig {
         sessions.current().sessions.first().is_some_and(|s| s.status == SessionStatus::Connected)
     })
     .await;
-    wait_until("probed", || async { r_overlays_read(&vm) }).await;
+    wait_until("probed", || async { perf.view(&id).overlays.repaint_rainbow.is_some() }).await;
     wait_until("listening", || async { vm.calls_of("streamListen").iter().any(|c| c["streamId"] == "Extension") })
         .await;
     Rig { vm, perf, id }
-}
-
-fn r_overlays_read(vm: &FakeVm) -> bool {
-    vm.methods().iter().any(|m| m == "ext.flutter.profileWidgetBuilds")
 }
 
 fn frame_event(number: i64, build: i64) -> Value {
@@ -164,11 +166,16 @@ async fn spec_0007_ca_07_sample_app_jank_screen_shows_a_jank_frame_within_1_s() 
     let bus = EventBus::default();
     let sessions = SessionService::new(Arc::new(VmServiceGatewayImpl::default()), bus.clone(), Duration::from_secs(5));
     let channels: Arc<dyn VmChannels> = sessions.clone();
-    let perf = PerformanceService::new(Arc::new(VmPerformanceGateway::new(channels)), bus.clone());
+    let perf =
+        PerformanceService::new(Arc::new(VmPerformanceGateway::new(channels)), Arc::new(AtomicFile), bus.clone());
     sessions.start();
     perf.start();
     let id = SessionId("sample_app".into());
-    bus.publish(BridgeEvent::SessionStarted { session_id: id.clone(), name: "sample_app".into(), workspace_folder: None });
+    bus.publish(BridgeEvent::SessionStarted {
+        session_id: id.clone(),
+        name: "sample_app".into(),
+        workspace_folder: None,
+    });
     bus.publish(BridgeEvent::VmServiceUriReceived { session_id: id.clone(), uri });
     wait_until("connected", || async {
         sessions.current().sessions.first().is_some_and(|s| s.status == SessionStatus::Connected)
@@ -177,4 +184,139 @@ async fn spec_0007_ca_07_sample_app_jank_screen_shows_a_jank_frame_within_1_s() 
     let start = std::time::Instant::now();
     wait_until("jank frame", || async { perf.view(&id).stats.jank_count > 0 }).await;
     assert!(start.elapsed() <= Duration::from_secs(1), "first jank frame after {:?}", start.elapsed());
+}
+
+fn rebuilt_event(events: Value, new_locations: Value) -> Value {
+    json!({"kind": "Extension", "extensionKind": "Flutter.RebuiltWidgets",
+        "extensionData": {"startTime": 0, "events": events, "newLocations": new_locations}})
+}
+
+#[tokio::test]
+async fn spec_0010_ca_01_widget_builds_on_turns_user_widget_builds_off_first() {
+    let r = rig(Some(60.0), true).await;
+    r.perf.set_tracing(&r.id, TracingOption::UserWidgetBuilds, true).await;
+    r.perf.set_tracing(&r.id, TracingOption::WidgetBuilds, true).await;
+    let order: Vec<(String, Value)> =
+        r.vm.state
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|(m, p)| m.starts_with("ext.flutter.profile") && p.get("enabled").is_some())
+            .map(|(m, p)| (m.clone(), p["enabled"].clone()))
+            .collect();
+    assert_eq!(
+        order,
+        [
+            ("ext.flutter.profileUserWidgetBuilds".to_string(), json!("true")),
+            ("ext.flutter.profileUserWidgetBuilds".to_string(), json!("false")),
+            ("ext.flutter.profileWidgetBuilds".to_string(), json!("true")),
+        ]
+    );
+    let v = r.perf.view(&r.id);
+    assert_eq!((v.tracing.widget_builds, v.tracing.user_widget_builds), (Some(true), Some(false)));
+    // The build counts overlay is the same extension.
+    assert_eq!(v.overlays.widget_build_counts, Some(true));
+}
+
+#[tokio::test]
+async fn spec_0010_ca_02_layouts_switch_calls_the_extension() {
+    let r = rig(Some(60.0), true).await;
+    assert_eq!(r.perf.view(&r.id).tracing.layouts, Some(false));
+    r.perf.set_tracing(&r.id, TracingOption::Layouts, true).await;
+    assert_eq!(r.vm.calls_of("ext.flutter.profileRenderObjectLayouts").last().unwrap()["enabled"], "true");
+    assert_eq!(r.perf.view(&r.id).tracing.layouts, Some(true));
+}
+
+#[tokio::test]
+async fn spec_0010_ca_03_ca_04_rebuilt_widgets_events_fill_the_table() {
+    let r = rig(Some(60.0), true).await;
+    r.perf.set_rebuild_counting(&r.id, true).await;
+    assert_eq!(r.vm.calls_of("ext.flutter.inspector.trackRebuildDirtyWidgets").last().unwrap()["enabled"], "true");
+    r.vm.push_event(
+        "Extension",
+        rebuilt_event(json!([1, 3, 2, 1]), json!({"file:///p/lib/a.dart": [1, 10, 4, 2, 20, 8]})),
+    );
+    r.vm.push_event("Extension", rebuilt_event(json!([1, 2]), json!({})));
+    wait_until("rebuilds", || async { r.perf.view(&r.id).rebuilds.first().is_some_and(|row| row.total == 5) }).await;
+    let rows = r.perf.view(&r.id).rebuilds;
+    assert_eq!((rows[0].id, rows[0].last_frame, rows[1].id, rows[1].last_frame), (1, 2, 2, 0));
+    assert_eq!(rows[1].location.as_ref().map(|l| l.location.line), Some(20));
+    // Off keeps the numbers; "Zerar" drops them.
+    r.perf.set_rebuild_counting(&r.id, false).await;
+    assert_eq!(r.perf.view(&r.id).rebuilds.len(), 2);
+    r.perf.reset_rebuilds(&r.id);
+    assert!(r.perf.view(&r.id).rebuilds.is_empty());
+}
+
+#[tokio::test]
+async fn spec_0010_ca_08_export_asks_the_timeline_of_every_retained_frame_and_writes_it() {
+    let r = rig(Some(60.0), true).await;
+    r.vm.push_event(
+        "Extension",
+        json!({"kind": "Extension", "extensionKind": "Flutter.Frame", "extensionData": {
+        "number": 1, "startTime": 1_000, "elapsed": 400, "build": 100, "raster": 100}}),
+    );
+    r.vm.push_event(
+        "Extension",
+        json!({"kind": "Extension", "extensionKind": "Flutter.Frame", "extensionData": {
+        "number": 2, "startTime": 9_000, "elapsed": 500, "build": 100, "raster": 100}}),
+    );
+    wait_until("frames", || async { r.perf.view(&r.id).frames.len() == 2 }).await;
+    let path = std::env::temp_dir().join(format!("flask-ca08-{}.json", std::process::id()));
+    r.perf.export_timeline(&r.id, path.clone()).await;
+    let call = &r.vm.calls_of("getVMTimeline")[0];
+    assert_eq!((call["timeOriginMicros"].as_i64(), call["timeExtentMicros"].as_i64()), (Some(1_000), Some(8_500)));
+    assert_eq!(r.perf.view(&r.id).export, Some(ExportStatus::Done(path.clone())));
+    let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(written["traceEvents"][0]["name"], "Build");
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn spec_0010_ca_10_profile_session_never_calls_track_rebuild_dirty_widgets() {
+    let r = rig(Some(60.0), false).await;
+    r.perf.set_rebuild_counting(&r.id, true).await;
+    assert!(r.vm.calls_of("ext.flutter.inspector.trackRebuildDirtyWidgets").is_empty());
+    assert!(!r.perf.view(&r.id).rebuilds_enabled);
+}
+
+/// Manual: run `flutter run -d macos --dart-define=FLASK_SCREEN=counter` (debug) in `fixtures/sample_app`,
+/// then `FLASK_VM_SERVICE_URI=<ws uri> cargo test --test performance spec_0010_ca_07 -- --ignored`
+/// and press the counter's button while the test waits.
+#[tokio::test]
+#[ignore = "needs fixtures/sample_app running in debug and a tap on the counter"]
+async fn spec_0010_ca_07_sample_app_counter_shows_rebuilds_in_the_last_frame() {
+    let uri = std::env::var("FLASK_VM_SERVICE_URI").expect("FLASK_VM_SERVICE_URI");
+    let bus = EventBus::default();
+    let sessions = SessionService::new(Arc::new(VmServiceGatewayImpl::default()), bus.clone(), Duration::from_secs(5));
+    let channels: Arc<dyn VmChannels> = sessions.clone();
+    let perf =
+        PerformanceService::new(Arc::new(VmPerformanceGateway::new(channels)), Arc::new(AtomicFile), bus.clone());
+    sessions.start();
+    perf.start();
+    let id = SessionId("sample_app".into());
+    bus.publish(BridgeEvent::SessionStarted {
+        session_id: id.clone(),
+        name: "sample_app".into(),
+        workspace_folder: None,
+    });
+    bus.publish(BridgeEvent::VmServiceUriReceived { session_id: id.clone(), uri });
+    wait_until("connected", || async {
+        sessions.current().sessions.first().is_some_and(|s| s.status == SessionStatus::Connected)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await; // initial switch states
+    perf.set_rebuild_counting(&id, true).await;
+    for _ in 0..30 {
+        let rows = perf.view(&id).rebuilds;
+        if rows
+            .iter()
+            .any(|r| r.last_frame >= 1 && r.location.as_ref().is_some_and(|l| l.location.uri.ends_with("main.dart")))
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    panic!("no rebuild counted for the counter in 30 s");
 }

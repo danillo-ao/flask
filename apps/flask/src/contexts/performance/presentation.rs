@@ -1,6 +1,7 @@
-//! Painel de performance de frames (SPEC-0007 seção 8), no sistema visual do artefato de referência (ADR-0010).
-use super::application::{FrameTrace, PerformanceService, PerformanceView};
-use super::domain::{FrameTiming, Micros, Overlay, RefreshRate, TimelineTrace};
+//! Painel de performance de frames (SPEC-0007 e SPEC-0010 seção 8), no sistema visual do artefato de
+//! referência (ADR-0010).
+use super::application::{ExportStatus, FrameTrace, PerformanceService, PerformanceView};
+use super::domain::{FrameTiming, Micros, Overlay, RebuildRow, RefreshRate, TimelineTrace, TracingOption};
 use crate::shared_kernel::{SessionId, theme};
 use eframe::egui;
 use std::sync::Arc;
@@ -8,6 +9,11 @@ use std::sync::Arc;
 pub const DEBUG_WARNING: &str = "Tempos em modo debug não representam produção. Use profile.";
 pub const EMPTY: &str = "Nenhum frame ainda. Interaja com o app.";
 const NO_SELECTION: &str = "Selecione um frame no gráfico para ver seus eventos de timeline.";
+pub const TRACING_WARNING: &str = "Aumenta o custo de cada frame; os tempos medidos ficam maiores.";
+pub const REBUILDS_EMPTY: &str = "Ligue a contagem e interaja com o app.";
+pub const REBUILDS_PROFILE: &str = "Contagem de rebuilds só funciona em modo debug.";
+pub const UNKNOWN_LOCATION: &str = "local desconhecido";
+const SIDE_TABS: [&str; 2] = ["Overlays e rastreamento", "Rebuilds"];
 /// Frames shown at once; the rest (up to the 3 600 retained) are a horizontal scroll away.
 const VISIBLE_FRAMES: usize = 300;
 const CHART_HEIGHT: f32 = 230.0;
@@ -42,11 +48,59 @@ fn overlay_label(o: Overlay) -> &'static str {
     }
 }
 
+fn tracing_label(o: TracingOption) -> &'static str {
+    match o {
+        TracingOption::WidgetBuilds => "Builds de widgets",
+        TracingOption::UserWidgetBuilds => "Builds só dos widgets do projeto",
+        TracingOption::Layouts => "Layouts",
+        TracingOption::Paints => "Paints",
+    }
+}
+
+/// `a.dart:20`, or "local desconhecido" until the location arrives (SPEC-0010 CA-05).
+pub fn rebuild_location_label(row: &RebuildRow) -> String {
+    row.location.as_ref().map_or_else(
+        || UNKNOWN_LOCATION.to_string(),
+        |l| format!("{}:{}", l.location.uri.rsplit('/').next().unwrap_or(&l.location.uri), l.location.line),
+    )
+}
+
+fn rebuild_widget_label(row: &RebuildRow) -> &str {
+    row.location.as_ref().and_then(|l| l.widget_name.as_deref()).unwrap_or("—")
+}
+
+/// Column the rebuilds table is ordered by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RebuildSort {
+    Widget,
+    Location,
+    LastFrame,
+    #[default]
+    Total,
+}
+
+/// Orders the rows; ties keep the domain's order (total descending).
+fn sort_rebuilds(rows: &mut [RebuildRow], by: RebuildSort, ascending: bool) {
+    rows.sort_by(|a, b| {
+        let o = match by {
+            RebuildSort::Widget => rebuild_widget_label(a).cmp(rebuild_widget_label(b)),
+            RebuildSort::Location => rebuild_location_label(a).cmp(&rebuild_location_label(b)),
+            RebuildSort::LastFrame => a.last_frame.cmp(&b.last_frame),
+            RebuildSort::Total => a.total.cmp(&b.total),
+        };
+        if ascending { o } else { o.reverse() }
+    });
+}
+
 #[derive(Default)]
 pub struct PerformancePanel {
     scroll: FrameScroll,
     /// The scroll position belongs to one session; another session starts live again.
     session: Option<SessionId>,
+    side_tab: usize,
+    sort: RebuildSort,
+    /// Total descending by default (SPEC-0010 section 8).
+    ascending: bool,
 }
 
 /// Which frames the chart shows, as the sequence number at its right edge.
@@ -143,11 +197,148 @@ impl PerformancePanel {
                     });
                     theme::panel().show(&mut cols[1], |ui| {
                         ui.set_width(ui.available_width());
-                        overlays(ui, svc, id, &view);
+                        if let Some(t) = theme::tabs(ui, &SIDE_TABS, self.side_tab) {
+                            self.side_tab = t;
+                        }
+                        theme::header_line(ui);
+                        ui.add_space(8.0);
+                        if self.side_tab == 0 {
+                            overlays(ui, svc, id, &view);
+                            ui.add_space(12.0);
+                            enhanced_tracing(ui, svc, id, &view);
+                        } else {
+                            self.rebuilds(ui, svc, id, &view, debug);
+                        }
                     });
                 });
             });
         });
+    }
+}
+
+impl PerformancePanel {
+    fn rebuilds(
+        &mut self,
+        ui: &mut egui::Ui,
+        svc: &Arc<PerformanceService>,
+        id: &SessionId,
+        view: &PerformanceView,
+        debug: bool,
+    ) {
+        if !debug {
+            ui.label(theme::muted(REBUILDS_PROFILE));
+            return;
+        }
+        ui.horizontal(|ui| {
+            let on = view.rebuilds_enabled;
+            let w = ui.available_width() - 90.0;
+            if ui.allocate_ui(egui::vec2(w, theme::CONTROL_HEIGHT), |ui| theme::switch(ui, on, "Contar rebuilds")).inner
+            {
+                let (svc, id) = (svc.clone(), id.clone());
+                tokio::spawn(async move { svc.set_rebuild_counting(&id, !on).await });
+            }
+            if ui
+                .add_enabled(
+                    !view.rebuilds.is_empty(),
+                    egui::Button::image_and_text(
+                        theme::Icon::Trash.image(14.0, theme::TEXT_SOFT),
+                        egui::RichText::new("Zerar").size(12.0),
+                    ),
+                )
+                .clicked()
+            {
+                svc.reset_rebuilds(id);
+            }
+        });
+        if view.rebuilds.is_empty() {
+            ui.add_space(8.0);
+            ui.label(theme::muted(REBUILDS_EMPTY));
+            return;
+        }
+        let mut rows = view.rebuilds.clone();
+        sort_rebuilds(&mut rows, self.sort, self.ascending);
+        let widths = |total: f32| [total - 300.0, 140.0, 80.0, 80.0];
+        let w = widths(ui.available_width());
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let headers = [
+                ("Widget", RebuildSort::Widget),
+                ("Arquivo:linha", RebuildSort::Location),
+                ("Último frame", RebuildSort::LastFrame),
+                ("Total", RebuildSort::Total),
+            ];
+            for ((label, by), width) in headers.into_iter().zip(w) {
+                let arrow = if self.sort == by { if self.ascending { " ↑" } else { " ↓" } } else { "" };
+                let text = theme::small(format!("{label}{arrow}"));
+                let r = ui.add_sized([width, ROW_HEIGHT], egui::Button::new(text).frame(false));
+                if r.clicked() {
+                    // Same column flips the order; a new column starts from its largest value.
+                    (self.sort, self.ascending) = if self.sort == by { (by, !self.ascending) } else { (by, false) };
+                }
+            }
+        });
+        theme::header_line(ui);
+        egui::ScrollArea::vertical().id_salt("perf_rebuilds").max_height(220.0).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for row in &rows {
+                let r = ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let known = row.location.is_some();
+                    let cells = [
+                        egui::RichText::new(rebuild_widget_label(row)).size(12.0),
+                        theme::mono(rebuild_location_label(row)).color(if known {
+                            theme::TEXT_SOFT
+                        } else {
+                            theme::MUTED
+                        }),
+                        theme::mono(row.last_frame.to_string()),
+                        theme::mono(row.total.to_string()).color(egui::Color32::WHITE),
+                    ];
+                    for (cell, width) in cells.into_iter().zip(w) {
+                        ui.add_sized([width, ROW_HEIGHT], egui::Label::new(cell).truncate());
+                    }
+                });
+                let rect = r.response.rect.with_max_x(ui.max_rect().right());
+                theme::row_line(ui, rect);
+                if row.location.is_some() {
+                    let click = ui.interact(rect, ui.id().with(("rebuild", row.id)), egui::Sense::click());
+                    if click.hovered() {
+                        ui.painter().rect_filled(rect, 0.0, theme::BORDER.gamma_multiply(0.35));
+                    }
+                    if click.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Abrir no editor").clicked()
+                    {
+                        svc.open_rebuild_location(id, row.id);
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn export_button(ui: &mut egui::Ui, svc: &Arc<PerformanceService>, id: &SessionId, view: &PerformanceView) {
+    let running = view.export == Some(ExportStatus::Running);
+    let enabled = !view.frames.is_empty() && !running;
+    if ui.add_enabled(enabled, egui::Button::new(egui::RichText::new("Exportar timeline…").size(12.0))).clicked()
+        && let Some(path) = rfd::FileDialog::new()
+            .set_file_name("flask-timeline.json")
+            .add_filter("Chrome trace (Perfetto)", &["json"])
+            .save_file()
+    {
+        let (svc, id) = (svc.clone(), id.clone());
+        tokio::spawn(async move { svc.export_timeline(&id, path).await });
+    }
+    match &view.export {
+        Some(ExportStatus::Running) => {
+            ui.label(theme::muted("Exportando timeline…"));
+        }
+        Some(ExportStatus::Done(path)) => {
+            theme::tag_on(ui, format!("Timeline gravada em {}", path.display()), theme::GREEN, theme::GREEN_BG);
+        }
+        Some(ExportStatus::Failed(e)) => {
+            theme::tag_on(ui, format!("Falha ao exportar: {e}"), theme::RED, theme::ERR_BG);
+        }
+        None => {}
     }
 }
 
@@ -171,6 +362,7 @@ fn bar(ui: &mut egui::Ui, svc: &Arc<PerformanceService>, id: &SessionId, view: &
     {
         svc.clear(id);
     }
+    export_button(ui, svc, id, view);
     theme::tag(ui, format!("Display a {:.0} Hz", view.refresh_rate.hz()), theme::TAG_TEXT);
     if view.paused {
         theme::tag_on(ui, "Pausado: frames novos são descartados", theme::WARN, theme::WARN_BG);
@@ -315,7 +507,10 @@ fn chart(
     painter.text(
         egui::pos2(plot.left(), plot.bottom() + 4.0),
         egui::Align2::LEFT_TOP,
-        format!("{} frames retidos. Role ou arraste para ver os anteriores; clique num frame para ver os detalhes.", view.frames.len()),
+        format!(
+            "{} frames retidos. Role ou arraste para ver os anteriores; clique num frame para ver os detalhes.",
+            view.frames.len()
+        ),
         egui::FontId::proportional(11.0),
         theme::MUTED,
     );
@@ -503,9 +698,57 @@ fn overlays(ui: &mut egui::Ui, svc: &Arc<PerformanceService>, id: &SessionId, vi
     }
 }
 
+fn enhanced_tracing(ui: &mut egui::Ui, svc: &Arc<PerformanceService>, id: &SessionId, view: &PerformanceView) {
+    ui.label(theme::title("Rastreamento aprimorado"));
+    ui.label(egui::RichText::new(TRACING_WARNING).size(12.0).color(theme::WARN));
+    ui.add_space(4.0);
+    for o in TracingOption::ALL {
+        let state = view.tracing.get(o);
+        // Same rule as the overlays: an unregistered extension leaves its switch disabled.
+        let clicked =
+            ui.add_enabled_ui(state.is_some(), |ui| theme::switch(ui, state == Some(true), tracing_label(o))).inner;
+        if clicked && let Some(on) = state {
+            let (svc, id) = (svc.clone(), id.clone());
+            tokio::spawn(async move { svc.set_tracing(&id, o, !on).await });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contexts::performance::domain::RebuildLocation;
+    use crate::shared_kernel::SourceLocation;
+
+    fn row(id: i64, name: Option<&str>, last_frame: u64, total: u64) -> RebuildRow {
+        RebuildRow {
+            id,
+            location: name.map(|n| RebuildLocation {
+                id,
+                location: SourceLocation { uri: "file:///p/lib/main.dart".into(), line: id as u32, column: Some(1) },
+                widget_name: Some(n.into()),
+            }),
+            last_frame,
+            total,
+        }
+    }
+
+    #[test]
+    fn spec_0010_ca_05_row_without_location_reads_unknown() {
+        assert_eq!(rebuild_location_label(&row(9, None, 1, 1)), "local desconhecido");
+        assert_eq!(rebuild_location_label(&row(20, Some("Text"), 1, 1)), "main.dart:20");
+    }
+
+    #[test]
+    fn rebuilds_table_sorts_by_any_column() {
+        let mut rows = vec![row(1, Some("B"), 5, 10), row(2, Some("A"), 1, 30), row(3, None, 9, 20)];
+        sort_rebuilds(&mut rows, RebuildSort::Total, false);
+        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [2, 3, 1]);
+        sort_rebuilds(&mut rows, RebuildSort::LastFrame, false);
+        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [3, 1, 2]);
+        sort_rebuilds(&mut rows, RebuildSort::Widget, true);
+        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [2, 1, 3]); // "—" after names
+    }
 
     fn frame(build: Micros, raster: Micros) -> FrameTiming {
         FrameTiming { number: 1, start_time: 0, elapsed: 0, build, raster, vsync_overhead: 0 }

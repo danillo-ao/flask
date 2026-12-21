@@ -1,6 +1,7 @@
-//! Domínio de performance de frames (SPEC-0007). Rust puro: sem relógio, sem I/O.
-use crate::shared_kernel::SessionId;
-use std::collections::VecDeque;
+//! Domínio de performance de frames (SPEC-0007) e rastreamento aprimorado (SPEC-0010).
+//! Rust puro: sem relógio, sem I/O.
+use crate::shared_kernel::{SessionId, SourceLocation};
+use std::collections::{HashMap, VecDeque};
 
 /// Microseconds, on the timeline clock of the app.
 pub type Micros = i64;
@@ -55,6 +56,8 @@ impl FrameTiming {
 pub enum PerformanceEvent {
     FrameRecorded { session_id: SessionId, frame: FrameTiming },
     RefreshRateDetected { session_id: SessionId, rate: RefreshRate },
+    RebuildsRecorded { session_id: SessionId },
+    RebuildStatsReset { session_id: SessionId },
 }
 
 /// Aggregates over the retained frames.
@@ -131,6 +134,12 @@ impl FrameTimeline {
 
     pub fn frames(&self) -> Vec<FrameTiming> {
         self.frames.iter().cloned().collect()
+    }
+
+    /// `(timeOriginMicros, timeExtentMicros)` covering every retained frame (SPEC-0010 section 5).
+    pub fn export_range(&self) -> Option<(Micros, Micros)> {
+        let (first, last) = (self.frames.front()?, self.frames.back()?);
+        Some((first.start_time, last.start_time + last.elapsed - first.start_time))
     }
 
     pub fn find(&self, number: i64) -> Option<&FrameTiming> {
@@ -234,6 +243,156 @@ impl DebugOverlays {
     }
 }
 
+/// The four enhanced tracing options (SPEC-0010 section 7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TracingOption {
+    WidgetBuilds,
+    UserWidgetBuilds,
+    Layouts,
+    Paints,
+}
+
+impl TracingOption {
+    pub const ALL: [TracingOption; 4] =
+        [TracingOption::WidgetBuilds, TracingOption::UserWidgetBuilds, TracingOption::Layouts, TracingOption::Paints];
+
+    /// The other build option: the two never stay on together.
+    fn exclusive_with(self) -> Option<TracingOption> {
+        match self {
+            TracingOption::WidgetBuilds => Some(TracingOption::UserWidgetBuilds),
+            TracingOption::UserWidgetBuilds => Some(TracingOption::WidgetBuilds),
+            _ => None,
+        }
+    }
+}
+
+/// State of each option; `None` = extension not registered in the app (switch disabled).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EnhancedTracing {
+    pub widget_builds: Option<bool>,
+    pub user_widget_builds: Option<bool>,
+    pub layouts: Option<bool>,
+    pub paints: Option<bool>,
+}
+
+impl EnhancedTracing {
+    pub fn get(&self, o: TracingOption) -> Option<bool> {
+        match o {
+            TracingOption::WidgetBuilds => self.widget_builds,
+            TracingOption::UserWidgetBuilds => self.user_widget_builds,
+            TracingOption::Layouts => self.layouts,
+            TracingOption::Paints => self.paints,
+        }
+    }
+
+    pub fn set(&mut self, o: TracingOption, v: Option<bool>) {
+        let slot = match o {
+            TracingOption::WidgetBuilds => &mut self.widget_builds,
+            TracingOption::UserWidgetBuilds => &mut self.user_widget_builds,
+            TracingOption::Layouts => &mut self.layouts,
+            TracingOption::Paints => &mut self.paints,
+        };
+        *slot = v;
+    }
+
+    /// Extension calls, in order, that switch `o` to `on`: switching one build option on first
+    /// switches the other off (SPEC-0010 CA-01).
+    pub fn switch(&self, o: TracingOption, on: bool) -> Vec<(TracingOption, bool)> {
+        let mut calls = vec![];
+        if on && let Some(other) = o.exclusive_with().filter(|x| self.get(*x) == Some(true)) {
+            calls.push((other, false));
+        }
+        calls.push((o, on));
+        calls
+    }
+}
+
+/// Where widgets with a creation location id were created.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RebuildLocation {
+    pub id: i64,
+    pub location: SourceLocation,
+    pub widget_name: Option<String>,
+}
+
+/// One `Flutter.RebuiltWidgets` event: the rebuild counts of a frame and the locations first seen in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RebuiltWidgets {
+    pub counts: Vec<(i64, u64)>,
+    pub new_locations: Vec<RebuildLocation>,
+}
+
+/// A row of the rebuilds table; `location` is `None` until it arrives ("local desconhecido").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RebuildRow {
+    pub id: i64,
+    pub location: Option<RebuildLocation>,
+    pub last_frame: u64,
+    pub total: u64,
+}
+
+/// Rebuild counts per creation location of one session (SPEC-0010 section 5).
+#[derive(Clone, Debug, Default)]
+pub struct RebuildStats {
+    pub enabled: bool,
+    locations: HashMap<i64, RebuildLocation>,
+    last_frame: HashMap<i64, u64>,
+    total: HashMap<i64, u64>,
+}
+
+impl RebuildStats {
+    pub fn record(&mut self, session_id: &SessionId, frame: RebuiltWidgets) -> PerformanceEvent {
+        for l in frame.new_locations {
+            self.locations.insert(l.id, l);
+        }
+        self.last_frame.clear();
+        for (id, n) in frame.counts {
+            *self.last_frame.entry(id).or_default() += n;
+            *self.total.entry(id).or_default() += n;
+        }
+        PerformanceEvent::RebuildsRecorded { session_id: session_id.clone() }
+    }
+
+    /// Drops the counts; known locations stay (SPEC-0010 CA-06).
+    pub fn reset(&mut self, session_id: &SessionId) -> PerformanceEvent {
+        self.last_frame.clear();
+        self.total.clear();
+        PerformanceEvent::RebuildStatsReset { session_id: session_id.clone() }
+    }
+
+    pub fn location(&self, id: i64) -> Option<&RebuildLocation> {
+        self.locations.get(&id)
+    }
+
+    pub fn last_frame(&self, id: i64) -> u64 {
+        self.last_frame.get(&id).copied().unwrap_or(0)
+    }
+
+    pub fn total(&self, id: i64) -> u64 {
+        self.total.get(&id).copied().unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.total.is_empty()
+    }
+
+    /// Every counted location, total descending (the table's default order).
+    pub fn rows(&self) -> Vec<RebuildRow> {
+        let mut rows: Vec<RebuildRow> = self
+            .total
+            .iter()
+            .map(|(&id, &total)| RebuildRow {
+                id,
+                location: self.locations.get(&id).cloned(),
+                last_frame: self.last_frame(id),
+                total,
+            })
+            .collect();
+        rows.sort_by_key(|r| (std::cmp::Reverse(r.total), r.id));
+        rows
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,6 +479,82 @@ mod tests {
         let t = TimelineTrace { events: vec![ev("a", "ui", 1), ev("b", "raster", 2), ev("c", "ui", 3)] };
         let g: Vec<_> = t.by_thread().into_iter().map(|(t, v)| (t, v.len())).collect();
         assert_eq!(g, [("ui", 2), ("raster", 1)]);
+    }
+
+    fn loc(id: i64, line: u32, column: u32) -> RebuildLocation {
+        RebuildLocation {
+            id,
+            location: SourceLocation { uri: "file:///p/lib/a.dart".into(), line, column: Some(column) },
+            widget_name: None,
+        }
+    }
+
+    fn sid() -> SessionId {
+        SessionId("a".into())
+    }
+
+    #[test]
+    fn spec_0010_ca_01_switching_widget_builds_on_turns_user_widget_builds_off_first() {
+        let t = EnhancedTracing { user_widget_builds: Some(true), widget_builds: Some(false), ..Default::default() };
+        assert_eq!(
+            t.switch(TracingOption::WidgetBuilds, true),
+            [(TracingOption::UserWidgetBuilds, false), (TracingOption::WidgetBuilds, true)]
+        );
+        // Off, or the other already off: a single call.
+        assert_eq!(t.switch(TracingOption::UserWidgetBuilds, false), [(TracingOption::UserWidgetBuilds, false)]);
+        assert_eq!(t.switch(TracingOption::Layouts, true), [(TracingOption::Layouts, true)]);
+    }
+
+    #[test]
+    fn spec_0010_ca_03_records_counts_and_new_locations() {
+        let mut s = RebuildStats::default();
+        s.record(
+            &sid(),
+            RebuiltWidgets { counts: vec![(1, 3), (2, 1)], new_locations: vec![loc(1, 10, 4), loc(2, 20, 8)] },
+        );
+        assert_eq!((s.last_frame(1), s.last_frame(2)), (3, 1));
+        let l = &s.location(2).unwrap().location;
+        assert_eq!((l.line, l.column), (20, Some(8)));
+    }
+
+    #[test]
+    fn spec_0010_ca_04_total_accumulates_and_last_frame_is_the_latest() {
+        let mut s = RebuildStats::default();
+        s.record(&sid(), RebuiltWidgets { counts: vec![(1, 3)], ..Default::default() });
+        s.record(&sid(), RebuiltWidgets { counts: vec![(1, 2)], ..Default::default() });
+        assert_eq!((s.total(1), s.last_frame(1)), (5, 2));
+    }
+
+    #[test]
+    fn spec_0010_ca_05_count_without_known_location_is_kept() {
+        let mut s = RebuildStats::default();
+        s.record(&sid(), RebuiltWidgets { counts: vec![(9, 1)], ..Default::default() });
+        assert_eq!(s.rows(), [RebuildRow { id: 9, location: None, last_frame: 1, total: 1 }]);
+    }
+
+    #[test]
+    fn spec_0010_ca_06_reset_clears_counts_and_keeps_locations() {
+        let mut s = RebuildStats::default();
+        s.record(&sid(), RebuiltWidgets { counts: vec![(1, 3)], new_locations: vec![loc(1, 10, 4)] });
+        assert!(matches!(s.reset(&sid()), PerformanceEvent::RebuildStatsReset { .. }));
+        assert!(s.is_empty() && s.last_frame(1) == 0);
+        assert!(s.location(1).is_some());
+    }
+
+    #[test]
+    fn rebuild_rows_are_total_descending() {
+        let mut s = RebuildStats::default();
+        s.record(&sid(), RebuiltWidgets { counts: vec![(1, 1), (2, 5), (3, 2)], ..Default::default() });
+        assert_eq!(s.rows().iter().map(|r| r.id).collect::<Vec<_>>(), [2, 3, 1]);
+    }
+
+    #[test]
+    fn spec_0010_ca_08_export_range_covers_every_retained_frame() {
+        let mut t = timeline();
+        assert_eq!(t.export_range(), None);
+        t.record(FrameTiming { start_time: 1_000, elapsed: 400, ..frame(1, 1) });
+        t.record(FrameTiming { start_time: 9_000, elapsed: 500, ..frame(2, 1) });
+        assert_eq!(t.export_range(), Some((1_000, 8_500)));
     }
 
     #[test]

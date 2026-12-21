@@ -1,33 +1,68 @@
-//! Casos de uso de performance de frames (SPEC-0007).
+//! Casos de uso de performance de frames (SPEC-0007) e rastreamento aprimorado (SPEC-0010).
 use super::domain::{
-    DebugOverlays, FrameStats, FrameTimeline, FrameTiming, Micros, Overlay, RefreshRate, TimelineTrace,
+    DebugOverlays, EnhancedTracing, FrameStats, FrameTimeline, FrameTiming, Micros, Overlay, RebuildRow, RebuildStats,
+    RebuiltWidgets, RefreshRate, TimelineTrace, TracingOption,
 };
-use crate::contexts::session::public::SessionEvent;
+use crate::contexts::bridge::public::BridgeEvent;
+use crate::contexts::session::public::{BuildMode, SessionEvent};
 use crate::shared_kernel::{EventBus, IsolateRef, SessionId, as_event};
 use async_trait::async_trait;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinHandle};
 
-/// Anticorruption port over the VM Service calls of SPEC-0007 section 7.
+/// What the app publishes on the `Extension` stream that this context reads.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FlutterEvent {
+    Frame(FrameTiming),
+    Rebuilds(RebuiltWidgets),
+}
+
+/// A boolean service extension of the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toggle {
+    Overlay(Overlay),
+    Tracing(TracingOption),
+    /// `trackRebuildDirtyWidgets`: makes the app publish `Flutter.RebuiltWidgets` (debug only).
+    TrackRebuilds,
+}
+
+/// Anticorruption port over the VM Service calls of SPEC-0007 and SPEC-0010 section 7.
 #[async_trait]
 pub trait PerformanceGateway: Send + Sync {
-    /// Listens to `Flutter.Frame` on the `Extension` stream; the receiver ends with the connection.
-    async fn watch_frames(&self, id: &SessionId) -> Result<mpsc::UnboundedReceiver<FrameTiming>, String>;
+    /// Listens to `Flutter.Frame` and `Flutter.RebuiltWidgets` on the `Extension` stream;
+    /// the receiver ends with the connection.
+    async fn watch_events(&self, id: &SessionId) -> Result<mpsc::UnboundedReceiver<FlutterEvent>, String>;
     /// `fps` of the first view.
     async fn refresh_rate(&self, id: &SessionId) -> Result<f64, String>;
     /// `setVMTimelineFlags`, so frames have timeline events.
     async fn enable_timeline(&self, id: &SessionId) -> Result<(), String>;
     async fn timeline(&self, id: &SessionId, origin: Micros, extent: Micros) -> Result<TimelineTrace, String>;
-    /// Calls the overlay extension; `None` reads the state without changing it. Returns the state after the call.
-    async fn overlay(
+    /// The interval's timeline as Chrome trace JSON bytes (`{"traceEvents": [...]}`).
+    async fn timeline_export(&self, id: &SessionId, origin: Micros, extent: Micros) -> Result<Vec<u8>, String>;
+    /// Calls the extension; `None` reads the state without changing it. Returns the state after the call.
+    async fn toggle(
         &self,
         id: &SessionId,
         isolate_id: &str,
-        overlay: Overlay,
+        extension: Toggle,
         enabled: Option<bool>,
     ) -> Result<bool, String>;
+}
+
+/// The file the user chose for an export.
+pub trait ExportFile: Send + Sync {
+    /// Writes all of `bytes` or leaves the file as it was.
+    fn write(&self, path: &Path, bytes: &[u8]) -> Result<(), String>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExportStatus {
+    Running,
+    Done(PathBuf),
+    Failed(String),
 }
 
 /// The trace of the frame the user selected.
@@ -47,6 +82,11 @@ pub struct PerformanceView {
     pub refresh_rate: RefreshRate,
     pub paused: bool,
     pub overlays: DebugOverlays,
+    pub tracing: EnhancedTracing,
+    /// Rebuild counting on, in the app.
+    pub rebuilds_enabled: bool,
+    pub rebuilds: Vec<RebuildRow>,
+    pub export: Option<ExportStatus>,
     pub selected: Option<(i64, FrameTrace)>,
     pub failure: Option<String>,
 }
@@ -55,7 +95,11 @@ struct Perf {
     timeline: FrameTimeline,
     main: IsolateRef,
     connected: bool,
+    debug: bool,
     overlays: DebugOverlays,
+    tracing: EnhancedTracing,
+    rebuilds: RebuildStats,
+    export: Option<ExportStatus>,
     selected: Option<(i64, FrameTrace)>,
     failure: Option<String>,
     frames_task: Option<AbortHandle>,
@@ -66,13 +110,14 @@ struct Perf {
 // when Session publishes an eviction event.
 pub struct PerformanceService {
     gateway: Arc<dyn PerformanceGateway>,
+    file: Arc<dyn ExportFile>,
     bus: EventBus,
     perfs: Mutex<HashMap<SessionId, Perf>>,
 }
 
 impl PerformanceService {
-    pub fn new(gateway: Arc<dyn PerformanceGateway>, bus: EventBus) -> Arc<Self> {
-        Arc::new(Self { gateway, bus, perfs: Mutex::default() })
+    pub fn new(gateway: Arc<dyn PerformanceGateway>, file: Arc<dyn ExportFile>, bus: EventBus) -> Arc<Self> {
+        Arc::new(Self { gateway, file, bus, perfs: Mutex::default() })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Perf>> {
@@ -85,8 +130,8 @@ impl PerformanceService {
         tokio::spawn(async move {
             while let Some(ev) = sub.next().await {
                 match as_event::<SessionEvent>(&ev) {
-                    Some(SessionEvent::Connected { session_id, main_isolate, .. }) => {
-                        this.on_connected(session_id, main_isolate)
+                    Some(SessionEvent::Connected { session_id, main_isolate, build_mode }) => {
+                        this.on_connected(session_id, main_isolate, *build_mode == BuildMode::Debug)
                     }
                     Some(SessionEvent::MainIsolateChanged { session_id, current, .. }) => {
                         if let Some(p) = this.lock().get_mut(session_id) {
@@ -112,7 +157,7 @@ impl PerformanceService {
         }
     }
 
-    fn on_connected(self: &Arc<Self>, id: &SessionId, main: &IsolateRef) {
+    fn on_connected(self: &Arc<Self>, id: &SessionId, main: &IsolateRef, debug: bool) {
         {
             let mut perfs = self.lock();
             if perfs.contains_key(id) {
@@ -124,7 +169,11 @@ impl PerformanceService {
                     timeline: FrameTimeline::new(id.clone()),
                     main: main.clone(),
                     connected: true,
+                    debug,
                     overlays: DebugOverlays::default(),
+                    tracing: EnhancedTracing::default(),
+                    rebuilds: RebuildStats::default(),
+                    export: None,
                     selected: None,
                     failure: None,
                     frames_task: None,
@@ -138,13 +187,19 @@ impl PerformanceService {
     fn spawn_frames(self: &Arc<Self>, id: SessionId) {
         let (this, key) = (self.clone(), id.clone());
         let task = tokio::spawn(async move {
-            let rx = this.gateway.watch_frames(&key).await;
+            let rx = this.gateway.watch_events(&key).await;
             let mut rx = match rx {
                 Ok(rx) => rx,
                 Err(e) => return this.fail(&key, e),
             };
-            while let Some(frame) = rx.recv().await {
-                if let Some(e) = this.lock().get_mut(&key).and_then(|p| p.timeline.record(frame)) {
+            while let Some(event) = rx.recv().await {
+                let published = this.lock().get_mut(&key).and_then(|p| match event {
+                    FlutterEvent::Frame(frame) => p.timeline.record(frame),
+                    // Counts arriving while counting is off belong to another client of the app.
+                    FlutterEvent::Rebuilds(r) if p.rebuilds.enabled => Some(p.rebuilds.record(&key, r)),
+                    FlutterEvent::Rebuilds(_) => None,
+                });
+                if let Some(e) = published {
                     this.bus.publish(e);
                 }
             }
@@ -154,7 +209,7 @@ impl PerformanceService {
         }
     }
 
-    /// Timeline flags (only on connect), refresh rate and the overlays' initial state.
+    /// Timeline flags (only on connect), refresh rate and the initial state of every switch.
     fn spawn_probe(self: &Arc<Self>, id: SessionId, on_connect: bool) {
         let this = self.clone();
         tokio::spawn(async move {
@@ -166,14 +221,27 @@ impl PerformanceService {
             if let Some(p) = this.lock().get_mut(&id) {
                 this.bus.publish(p.timeline.set_refresh_rate(rate));
             }
-            let Some(isolate_id) = this.lock().get(&id).map(|p| p.main.id.clone()) else { return };
-            let mut overlays = DebugOverlays::default();
-            for o in Overlay::ALL {
-                // CA-10: an extension that does not answer is not registered.
-                overlays.set(o, this.gateway.overlay(&id, &isolate_id, o, None).await.ok());
+            let Some((isolate_id, debug)) = this.lock().get(&id).map(|p| (p.main.id.clone(), p.debug)) else { return };
+            let read = |t: Toggle| {
+                let (this, id, isolate_id) = (this.clone(), id.clone(), isolate_id.clone());
+                // SPEC-0007 CA-10: an extension that does not answer is not registered.
+                async move { this.gateway.toggle(&id, &isolate_id, t, None).await.ok() }
+            };
+            let mut tracing = EnhancedTracing::default();
+            for o in TracingOption::ALL {
+                tracing.set(o, read(Toggle::Tracing(o)).await);
             }
+            let mut overlays = DebugOverlays::default();
+            for o in Overlay::ALL.into_iter().filter(|o| *o != Overlay::WidgetBuildCounts) {
+                overlays.set(o, read(Toggle::Overlay(o)).await);
+            }
+            // SPEC-0010 CA-10: rebuild tracking exists only in debug.
+            let tracking = if debug { read(Toggle::TrackRebuilds).await } else { None };
             if let Some(p) = this.lock().get_mut(&id) {
+                p.tracing = tracing;
                 p.overlays = overlays;
+                p.sync_build_counts();
+                p.rebuilds.enabled = tracking == Some(true);
             }
         });
     }
@@ -194,6 +262,10 @@ impl PerformanceService {
             refresh_rate: p.timeline.refresh_rate(),
             paused: p.timeline.paused(),
             overlays: p.overlays,
+            tracing: p.tracing,
+            rebuilds_enabled: p.rebuilds.enabled,
+            rebuilds: p.rebuilds.rows(),
+            export: p.export.clone(),
             selected: p.selected.clone(),
             failure: p.failure.clone(),
         }
@@ -240,23 +312,111 @@ impl PerformanceService {
         }
     }
 
-    /// Switches an overlay in the app (SPEC-0007 CA-09).
-    pub async fn set_overlay(&self, id: &SessionId, overlay: Overlay, enabled: bool) {
-        let Some(isolate_id) = self.lock().get(id).filter(|p| p.connected).map(|p| p.main.id.clone()) else { return };
-        let result = self.gateway.overlay(id, &isolate_id, overlay, Some(enabled)).await;
+    fn connected_isolate(&self, id: &SessionId) -> Option<String> {
+        self.lock().get(id).filter(|p| p.connected).map(|p| p.main.id.clone())
+    }
+
+    /// Calls the extension and keeps its answer; `None` when the call failed (the failure is shown).
+    async fn call_toggle(&self, id: &SessionId, isolate_id: &str, t: Toggle, enabled: bool) -> Option<bool> {
+        let result = self.gateway.toggle(id, isolate_id, t, Some(enabled)).await;
         let mut perfs = self.lock();
-        let Some(p) = perfs.get_mut(id) else { return };
+        let p = perfs.get_mut(id)?;
         match result {
             Ok(v) => {
-                p.overlays.set(overlay, Some(v));
+                match t {
+                    Toggle::Overlay(o) => p.overlays.set(o, Some(v)),
+                    Toggle::Tracing(o) => p.tracing.set(o, Some(v)),
+                    Toggle::TrackRebuilds => p.rebuilds.enabled = v,
+                }
+                p.sync_build_counts();
                 p.failure = None;
+                Some(v)
             }
-            Err(e) => p.failure = Some(e),
+            Err(e) => {
+                p.failure = Some(e);
+                None
+            }
+        }
+    }
+
+    /// Switches an overlay in the app (SPEC-0007 CA-09).
+    pub async fn set_overlay(&self, id: &SessionId, overlay: Overlay, enabled: bool) {
+        // The build counts overlay is the widget builds option of enhanced tracing: same extension.
+        if overlay == Overlay::WidgetBuildCounts {
+            return self.set_tracing(id, TracingOption::WidgetBuilds, enabled).await;
+        }
+        let Some(isolate_id) = self.connected_isolate(id) else { return };
+        self.call_toggle(id, &isolate_id, Toggle::Overlay(overlay), enabled).await;
+    }
+
+    /// Switches an enhanced tracing option, keeping the two build options exclusive (SPEC-0010 CA-01, CA-02).
+    pub async fn set_tracing(&self, id: &SessionId, option: TracingOption, enabled: bool) {
+        let Some(isolate_id) = self.connected_isolate(id) else { return };
+        let Some(calls) = self.lock().get(id).map(|p| p.tracing.switch(option, enabled)) else { return };
+        for (o, on) in calls {
+            if self.call_toggle(id, &isolate_id, Toggle::Tracing(o), on).await.is_none() {
+                return; // never leave both build options on
+            }
+        }
+    }
+
+    /// Switches rebuild counting in the app; off keeps the numbers. Debug only (SPEC-0010 CA-10).
+    pub async fn set_rebuild_counting(&self, id: &SessionId, enabled: bool) {
+        let Some(isolate_id) = self.lock().get(id).filter(|p| p.connected && p.debug).map(|p| p.main.id.clone()) else {
+            return;
+        };
+        self.call_toggle(id, &isolate_id, Toggle::TrackRebuilds, enabled).await;
+    }
+
+    pub fn reset_rebuilds(&self, id: &SessionId) {
+        let event = self.lock().get_mut(id).map(|p| p.rebuilds.reset(id));
+        if let Some(e) = event {
+            self.bus.publish(e);
+        }
+    }
+
+    /// Publishes `SourceLocationRequested` for a row whose location is known.
+    pub fn open_rebuild_location(&self, id: &SessionId, location_id: i64) {
+        let location = self.lock().get(id).and_then(|p| p.rebuilds.location(location_id)).map(|l| l.location.clone());
+        if let Some(location) = location {
+            self.bus.publish(BridgeEvent::SourceLocationRequested { session_id: id.clone(), location });
+        }
+    }
+
+    /// Writes the timeline of the retained frames to `path` (SPEC-0010 CA-08, CA-09).
+    pub async fn export_timeline(&self, id: &SessionId, path: PathBuf) {
+        let Some(range) = self.lock().get_mut(id).and_then(|p| {
+            let range = p.timeline.export_range()?;
+            p.export = Some(ExportStatus::Running);
+            Some(range)
+        }) else {
+            return;
+        };
+        let result = match self.gateway.timeline_export(id, range.0, range.1).await {
+            Ok(bytes) => {
+                let (file, to) = (self.file.clone(), path.clone());
+                // Off the runtime workers: thousands of frames make a big file.
+                tokio::task::spawn_blocking(move || file.write(&to, &bytes))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()))
+            }
+            Err(e) => Err(e),
+        };
+        if let Some(p) = self.lock().get_mut(id) {
+            p.export = Some(match result {
+                Ok(()) => ExportStatus::Done(path),
+                Err(e) => ExportStatus::Failed(e),
+            });
         }
     }
 }
 
 impl Perf {
+    /// The build counts overlay mirrors the widget builds option.
+    fn sync_build_counts(&mut self) {
+        self.overlays.widget_build_counts = self.tracing.widget_builds;
+    }
+
     fn stop_tasks(&mut self) {
         if let Some(t) = self.frames_task.take() {
             t.abort();
