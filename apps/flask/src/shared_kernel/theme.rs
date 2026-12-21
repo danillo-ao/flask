@@ -273,6 +273,9 @@ pub enum Icon {
     Accessibility,
     Package,
     FolderOpen,
+    Link,
+    Check,
+    Layers,
 }
 
 impl Icon {
@@ -297,6 +300,9 @@ impl Icon {
             Self::Accessibility => egui::include_image!("../../assets/icons/accessibility.svg"),
             Self::Package => egui::include_image!("../../assets/icons/package.svg"),
             Self::FolderOpen => egui::include_image!("../../assets/icons/folder-open.svg"),
+            Self::Link => egui::include_image!("../../assets/icons/link.svg"),
+            Self::Check => egui::include_image!("../../assets/icons/check.svg"),
+            Self::Layers => egui::include_image!("../../assets/icons/layers.svg"),
         }
     }
 
