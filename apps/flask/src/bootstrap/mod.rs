@@ -8,6 +8,9 @@ use crate::contexts::console::presentation::ConsolePanel;
 use crate::contexts::cpu_profiler::application::{CpuProfilerService, MAX_RECORDING};
 use crate::contexts::cpu_profiler::infrastructure::VmCpuGateway;
 use crate::contexts::cpu_profiler::presentation::CpuPanel;
+use crate::contexts::inspector::application::InspectorService;
+use crate::contexts::inspector::infrastructure::VmInspectorGateway;
+use crate::contexts::inspector::presentation::InspectorPanel;
 use crate::contexts::memory::application::{MemoryService, POLL_INTERVAL as MEMORY_POLL_INTERVAL};
 use crate::contexts::memory::infrastructure::VmMemoryGateway;
 use crate::contexts::memory::presentation::MemoryPanel;
@@ -37,6 +40,7 @@ struct Services {
     cpu: Arc<CpuProfilerService>,
     memory: Arc<MemoryService>,
     performance: Arc<PerformanceService>,
+    inspector: Arc<InspectorService>,
 }
 
 /// Wires every context to the bus and starts the bridge.
@@ -49,7 +53,8 @@ async fn compose() -> Result<Services, String> {
     let cpu = CpuProfilerService::new(Arc::new(VmCpuGateway::new(channels.clone())), bus.clone(), MAX_RECORDING);
     let memory =
         MemoryService::new(Arc::new(VmMemoryGateway::new(channels.clone())), bus.clone(), MEMORY_POLL_INTERVAL);
-    let performance = PerformanceService::new(Arc::new(VmPerformanceGateway::new(channels)), bus.clone());
+    let performance = PerformanceService::new(Arc::new(VmPerformanceGateway::new(channels.clone())), bus.clone());
+    let inspector = InspectorService::new(Arc::new(VmInspectorGateway::new(channels)), bus.clone());
     let bridge = BridgeService::new(
         Arc::new(WebSocketBridgeTransport::default()),
         Arc::new(FileDiscoveryStore::new(FileDiscoveryStore::default_dir()?)),
@@ -64,8 +69,9 @@ async fn compose() -> Result<Services, String> {
     cpu.start();
     memory.start();
     performance.start();
+    inspector.start();
     bridge.start().await?;
-    Ok(Services { bridge, sessions, console, network, cpu, memory, performance })
+    Ok(Services { bridge, sessions, console, network, cpu, memory, performance, inspector })
 }
 
 #[derive(PartialEq)]
@@ -75,6 +81,7 @@ enum Tab {
     Cpu,
     Memory,
     Performance,
+    Inspector,
 }
 
 struct FlaskApp {
@@ -86,15 +93,17 @@ struct FlaskApp {
     cpu: CpuPanel,
     memory: MemoryPanel,
     performance: PerformancePanel,
+    inspector: InspectorPanel,
 }
 
 impl Tab {
-    const ALL: [(Tab, &'static str, theme::Icon); 5] = [
+    const ALL: [(Tab, &'static str, theme::Icon); 6] = [
         (Tab::Console, "Debug console", theme::Icon::Terminal),
         (Tab::Network, "Requisições", theme::Icon::Network),
         (Tab::Cpu, "CPU", theme::Icon::Cpu),
         (Tab::Memory, "Memória", theme::Icon::Memory),
         (Tab::Performance, "Performance", theme::Icon::Performance),
+        (Tab::Inspector, "Flutter Inspector", theme::Icon::Smartphone),
     ];
 }
 
@@ -180,6 +189,10 @@ impl eframe::App for FlaskApp {
                     let debug = active.is_some_and(|s| s.build_mode == Some(BuildMode::Debug));
                     self.performance.show(ui, &self.svc.performance, id, debug);
                 }
+                Tab::Inspector => {
+                    let debug = active.is_some_and(|s| s.build_mode == Some(BuildMode::Debug));
+                    self.inspector.show(ui, &self.svc.inspector, id, debug);
+                }
                 Tab::Cpu => {
                     let debug = active.is_some_and(|s| s.build_mode == Some(BuildMode::Debug));
                     self.cpu.show(ui, &self.svc.cpu, id, debug);
@@ -196,6 +209,7 @@ impl eframe::App for FlaskApp {
         self.svc.cpu.stop_all();
         self.svc.memory.stop();
         self.svc.performance.stop();
+        self.svc.inspector.stop();
         self.rt.block_on(self.svc.bridge.stop());
     }
 }
@@ -235,6 +249,7 @@ pub fn run() -> eframe::Result {
                 cpu: CpuPanel::default(),
                 memory: MemoryPanel::default(),
                 performance: PerformancePanel::default(),
+                inspector: InspectorPanel::default(),
             }))
         }),
     )
