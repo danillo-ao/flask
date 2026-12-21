@@ -1,14 +1,52 @@
-//! Painel do debug console (SPEC-0003 seção 8).
-use super::application::{ConsoleService, EvaluationView};
-use super::domain::{EvaluationState, LogEntry, LogLevel, LogSource};
+//! Painel do debug console (SPEC-0003 e SPEC-0011 seção 8).
+use super::application::{ConsoleService, ConsoleView, EvaluationView, Expansion};
+use super::domain::{EvaluationState, LogEntry, LogLevel, LogSource, StructuredValue};
 use crate::shared_kernel::{SessionId, theme};
 use chrono::TimeZone;
 use eframe::egui;
+use serde_json::{Map, Value};
+use std::collections::HashSet;
+use std::hash::Hash;
 use std::sync::Arc;
 
 pub const EMPTY: &str = "Nenhuma saída ainda.";
 pub const NO_MATCH: &str = "Nenhuma entrada corresponde aos filtros.";
+pub const OBJECT_UNAVAILABLE: &str = "objeto não está mais disponível";
 const ROW_HEIGHT: f32 = 26.0;
+const ISOLATE_COLUMN: f32 = 96.0;
+/// How long "Copiado" replaces "Copiar" after a copy, in seconds.
+const COPIED_FEEDBACK: f64 = 1.5;
+
+/// Toggles `item` in a filter set where empty means "all of `all`".
+/// Checking the last unchecked item goes back to empty.
+pub fn toggle_member<T: Eq + Hash + Clone>(set: &mut HashSet<T>, all: &[T], item: &T) {
+    if set.is_empty() {
+        set.extend(all.iter().filter(|i| *i != item).cloned());
+    } else if !set.remove(item) {
+        set.insert(item.clone());
+        if all.iter().all(|i| set.contains(i)) {
+            set.clear();
+        }
+    }
+}
+
+/// Details as JSON for "Copiar"; objects become their preview text.
+pub fn details_json(v: &StructuredValue) -> Value {
+    match v {
+        StructuredValue::Text(t) => Value::String(t.clone()),
+        StructuredValue::Object { preview, .. } => Value::String(preview.clone()),
+        StructuredValue::Fields(f) => {
+            Value::Object(f.iter().map(|(k, v)| (k.clone(), details_json(v))).collect::<Map<_, _>>())
+        }
+    }
+}
+
+fn copy_text(e: &LogEntry) -> String {
+    match &e.details {
+        Some(d) => format!("{}\n{}", e.message, serde_json::to_string_pretty(&details_json(d)).unwrap_or_default()),
+        None => e.message.clone(),
+    }
+}
 
 /// `HH:MM:SS.mmm` in local time.
 pub fn format_time(ms: i64) -> String {
@@ -57,6 +95,8 @@ pub struct ConsolePanel {
     text: String,
     input: String,
     selected: Option<u64>,
+    /// Sequence of the entry last copied and when (egui time).
+    copied: Option<(u64, f64)>,
 }
 
 impl ConsolePanel {
@@ -102,6 +142,13 @@ impl ConsolePanel {
                 });
             });
         });
+        if view.isolates.len() > 1 || !view.loggers.is_empty() {
+            egui::SidePanel::left("console_facets")
+                .resizable(false)
+                .exact_width(200.0)
+                .frame(theme::bar(theme::BG, egui::Margin::symmetric(12, 12)))
+                .show_inside(ui, |ui| facets(ui, &view, &mut filter));
+        }
         if filter != view.filter {
             svc.set_filter(id, filter);
         }
@@ -111,12 +158,13 @@ impl ConsolePanel {
             .show_inside(ui, |ui| self.eval_box(ui, svc, id));
         let selected = view.entries.iter().find(|e| Some(e.sequence) == self.selected).cloned();
         if let Some(e) = &selected {
-            egui::TopBottomPanel::bottom("log_detail")
+            egui::SidePanel::right("log_detail")
                 .resizable(true)
-                .default_height(180.0)
+                .default_width(380.0)
                 .frame(theme::bar(theme::SURFACE, egui::Margin::symmetric(16, 12)))
                 .show_inside(ui, |ui| self.detail(ui, svc, id, e));
         }
+        let show_isolate = view.isolates.len() > 1;
         if view.entries.is_empty() {
             theme::empty_state_with(
                 ui,
@@ -152,6 +200,23 @@ impl ConsolePanel {
                                     )
                                     .truncate(),
                                 );
+                                if show_isolate {
+                                    let exited = view.exited_isolates.contains(&e.isolate_id);
+                                    ui.add_sized(
+                                        [ISOLATE_COLUMN, ROW_HEIGHT],
+                                        egui::Label::new(theme::mono(&e.isolate).color(if exited {
+                                            theme::MUTED
+                                        } else {
+                                            theme::TEXT_SOFT
+                                        }))
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(if exited {
+                                        "Isolate encerrado"
+                                    } else {
+                                        "Isolate"
+                                    });
+                                }
                                 if e.expandable() {
                                     ui.add(theme::Icon::ChevronRight.image(12.0, theme::MUTED));
                                 }
@@ -169,11 +234,21 @@ impl ConsolePanel {
         );
     }
 
-    fn detail(&self, ui: &mut egui::Ui, svc: &Arc<ConsoleService>, id: &SessionId, e: &LogEntry) {
+    fn detail(&mut self, ui: &mut egui::Ui, svc: &Arc<ConsoleService>, id: &SessionId, e: &LogEntry) {
+        let now = ui.input(|i| i.time);
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(theme::title("Detalhes"));
                 ui.label(theme::small(format!("{} · isolate {}", format_time(e.timestamp), e.isolate)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let copied = self.copied.is_some_and(|(seq, at)| seq == e.sequence && now - at < COPIED_FEEDBACK);
+                    let label = if copied { "Copiado" } else { "Copiar" };
+                    if ui.button(label).on_hover_text("Copia a mensagem e os detalhes em JSON").clicked() {
+                        ui.ctx().copy_text(copy_text(e));
+                        self.copied = Some((e.sequence, now));
+                        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(COPIED_FEEDBACK));
+                    }
+                });
             });
             ui.add_space(4.0);
             ui.label(theme::mono(&e.message));
@@ -198,9 +273,106 @@ impl ConsolePanel {
                     }
                 });
             }
+            if let Some(StructuredValue::Fields(fields)) = &e.details {
+                ui.add_space(8.0);
+                for (name, value) in fields {
+                    field(ui, svc, id, &e.isolate_id, name, value, e.sequence);
+                }
+            }
         });
     }
+}
 
+/// Isolate and logger filters, as checkboxes (SPEC-0011 section 8).
+fn facets(ui: &mut egui::Ui, view: &ConsoleView, filter: &mut super::application::ConsoleFilter) {
+    egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+        if view.isolates.len() > 1 {
+            ui.label(theme::small("Isolates"));
+            let all: Vec<String> = view.isolates.iter().map(|i| i.id.clone()).collect();
+            for iso in &view.isolates {
+                let mut on = filter.isolates.is_empty() || filter.isolates.contains(&iso.id);
+                let exited = view.exited_isolates.contains(&iso.id);
+                let text = egui::RichText::new(&iso.name).color(if exited { theme::MUTED } else { theme::TEXT });
+                let r = ui.checkbox(&mut on, text);
+                if r.on_hover_text(if exited { "Isolate encerrado" } else { iso.id.as_str() }).changed() {
+                    toggle_member(&mut filter.isolates, &all, &iso.id);
+                }
+            }
+            ui.add_space(12.0);
+        }
+        if !view.loggers.is_empty() {
+            ui.label(theme::small("Loggers"));
+            for name in &view.loggers {
+                // Empty = all entries, so a box starts unchecked: checking narrows to `logging` entries.
+                let mut on = filter.loggers.contains(name);
+                if ui.checkbox(&mut on, name.as_str()).changed() {
+                    if on {
+                        filter.loggers.insert(name.clone())
+                    } else {
+                        filter.loggers.remove(name)
+                    };
+                }
+            }
+        }
+    });
+}
+
+/// One name/value pair of the details tree; objects expand on demand.
+fn field(
+    ui: &mut egui::Ui,
+    svc: &Arc<ConsoleService>,
+    id: &SessionId,
+    isolate_id: &str,
+    name: &str,
+    value: &StructuredValue,
+    salt: u64,
+) {
+    match value {
+        StructuredValue::Text(t) => {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(theme::mono(format!("{name}:")).color(theme::MUTED));
+                ui.label(theme::mono(t));
+            });
+        }
+        StructuredValue::Fields(fields) => {
+            egui::CollapsingHeader::new(theme::mono(name)).id_salt((salt, name)).show(ui, |ui| {
+                for (n, v) in fields {
+                    field(ui, svc, id, isolate_id, n, v, salt);
+                }
+            });
+        }
+        StructuredValue::Object { id: object_id, preview } => {
+            let header = egui::CollapsingHeader::new(
+                egui::RichText::new(format!("{name}: {preview}")).monospace().color(theme::BLUE),
+            )
+            .id_salt((salt, name, object_id.as_str()));
+            header.show(ui, |ui| match svc.expansion(id, isolate_id, object_id) {
+                None => {
+                    let (svc, id, iso, obj) = (svc.clone(), id.clone(), isolate_id.to_string(), object_id.clone());
+                    tokio::spawn(async move { svc.expand_object(&id, &iso, &obj).await });
+                    ui.label(theme::muted("carregando…"));
+                }
+                Some(Expansion::Loading) => {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                    ui.label(theme::muted("carregando…"));
+                }
+                Some(Expansion::Unavailable) => {
+                    ui.label(theme::muted(OBJECT_UNAVAILABLE));
+                }
+                Some(Expansion::Loaded(fields)) if fields.is_empty() => {
+                    ui.label(theme::muted("sem campos"));
+                }
+                Some(Expansion::Loaded(fields)) => {
+                    for (n, v) in &fields {
+                        field(ui, svc, id, isolate_id, n, v, salt);
+                    }
+                }
+            });
+        }
+    }
+}
+
+impl ConsolePanel {
     fn eval_box(&mut self, ui: &mut egui::Ui, svc: &Arc<ConsoleService>, id: &SessionId) {
         let evals: Vec<EvaluationView> = svc.evaluations(id);
         for e in evals.iter().rev().take(5).rev() {
@@ -236,5 +408,26 @@ impl ConsolePanel {
             tokio::spawn(async move { svc.evaluate(&id, &expr).await });
             r.request_focus();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggling_from_all_narrows_and_rechecking_everything_goes_back_to_all() {
+        let all = ["a".to_string(), "b".to_string()];
+        let mut set = HashSet::new();
+        toggle_member(&mut set, &all, &all[1]);
+        assert_eq!(set, HashSet::from(["a".to_string()]));
+        toggle_member(&mut set, &all, &all[1]);
+        assert!(set.is_empty());
+    }
+
+    #[test]
+    fn spec_0011_copy_has_the_message_and_details_as_json() {
+        let d = StructuredValue::Fields(vec![("user".into(), StructuredValue::Text("a".into()))]);
+        assert_eq!(details_json(&d), serde_json::json!({"user": "a"}));
     }
 }
