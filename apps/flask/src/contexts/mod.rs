@@ -1,3 +1,5 @@
+pub mod accessibility;
+pub mod app_size;
 pub mod bridge;
 pub mod console;
 pub mod cpu_profiler;

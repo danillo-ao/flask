@@ -88,6 +88,8 @@ class HomeScreen extends StatelessWidget {
             ),
             child: const Text('Contador'),
           ),
+          // No tooltip on purpose: the accessibility audit lists it as missing-label (SPEC-0012 CA-09).
+          IconButton(onPressed: () {}, icon: const Icon(Icons.info_outline)),
         ],
       ),
     ),

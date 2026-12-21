@@ -24,8 +24,8 @@ Este índice **não** é imutável: atualize-o no mesmo PR que cria uma spec ou 
 | [SPEC-0009](SPEC-0009-flutter-inspector.md) | Flutter inspector | Inspector | Implementada | 0002 | 0018, 0020 |
 | [SPEC-0010](SPEC-0010-enhanced-tracing-and-rebuild-stats.md) | Rastreamento aprimorado, rebuild stats e exportação de timeline | Performance | Implementada | 0007 | — |
 | [SPEC-0011](SPEC-0011-structured-logging.md) | Logging estruturado | Console | Implementada | 0003 | — |
-| [SPEC-0012](SPEC-0012-accessibility-audit.md) | Auditoria de acessibilidade pela árvore de semântica | Accessibility | Proposta | 0002 | — |
-| [SPEC-0013](SPEC-0013-app-size-analysis.md) | Análise de tamanho do app | App Size | Proposta | — | — |
+| [SPEC-0012](SPEC-0012-accessibility-audit.md) | Auditoria de acessibilidade pela árvore de semântica | Accessibility | Implementada | 0002 | — |
+| [SPEC-0013](SPEC-0013-app-size-analysis.md) | Análise de tamanho do app | App Size | Implementada | — | — |
 | [SPEC-0014](SPEC-0014-deep-link-validation.md) | Validação local de deep links | Deep Links | Proposta | 0001 | — |
 | [SPEC-0015](SPEC-0015-dtd-tools.md) | Ferramentas do Dart Tooling Daemon | DTD | Proposta | 0001 | — |
 | [SPEC-0016](SPEC-0016-shared-preferences.md) | Inspetor de shared_preferences | Shared Preferences | Proposta | 0002 | — |

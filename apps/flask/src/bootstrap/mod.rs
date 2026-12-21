@@ -1,4 +1,10 @@
 //! Raiz de composição: cria os adaptadores, injeta nos casos de uso e liga o barramento.
+use crate::contexts::accessibility::application::AccessibilityService;
+use crate::contexts::accessibility::infrastructure::VmAccessibilityGateway;
+use crate::contexts::accessibility::presentation::AccessibilityPanel;
+use crate::contexts::app_size::application::AppSizeService;
+use crate::contexts::app_size::infrastructure::LocalSizeFileReader;
+use crate::contexts::app_size::presentation::AppSizePanel;
 use crate::contexts::bridge::application::BridgeService;
 use crate::contexts::bridge::infrastructure::{FileDiscoveryStore, SecureTokenGenerator, WebSocketBridgeTransport};
 use crate::contexts::bridge::presentation as bridge_ui;
@@ -24,7 +30,7 @@ use crate::contexts::session::application::{SessionService, SessionsSnapshot, Vm
 use crate::contexts::session::infrastructure::VmServiceGatewayImpl;
 use crate::contexts::session::presentation as session_ui;
 use crate::contexts::session::public::BuildMode;
-use crate::shared_kernel::{EventBus, theme};
+use crate::shared_kernel::{EventBus, SystemClock, theme};
 use eframe::egui;
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,6 +47,8 @@ struct Services {
     memory: Arc<MemoryService>,
     performance: Arc<PerformanceService>,
     inspector: Arc<InspectorService>,
+    accessibility: Arc<AccessibilityService>,
+    app_size: Arc<AppSizeService>,
 }
 
 /// Wires every context to the bus and starts the bridge.
@@ -58,7 +66,10 @@ async fn compose() -> Result<Services, String> {
         Arc::new(AtomicFile),
         bus.clone(),
     );
-    let inspector = InspectorService::new(Arc::new(VmInspectorGateway::new(channels)), bus.clone());
+    let inspector = InspectorService::new(Arc::new(VmInspectorGateway::new(channels.clone())), bus.clone());
+    let accessibility =
+        AccessibilityService::new(Arc::new(VmAccessibilityGateway::new(channels)), Arc::new(SystemClock), bus.clone());
+    let app_size = AppSizeService::new(Arc::new(LocalSizeFileReader));
     let bridge = BridgeService::new(
         Arc::new(WebSocketBridgeTransport::default()),
         Arc::new(FileDiscoveryStore::new(FileDiscoveryStore::default_dir()?)),
@@ -74,8 +85,9 @@ async fn compose() -> Result<Services, String> {
     memory.start();
     performance.start();
     inspector.start();
+    accessibility.start();
     bridge.start().await?;
-    Ok(Services { bridge, sessions, console, network, cpu, memory, performance, inspector })
+    Ok(Services { bridge, sessions, console, network, cpu, memory, performance, inspector, accessibility, app_size })
 }
 
 #[derive(PartialEq)]
@@ -86,6 +98,8 @@ enum Tab {
     Memory,
     Performance,
     Inspector,
+    Accessibility,
+    AppSize,
 }
 
 struct FlaskApp {
@@ -98,16 +112,20 @@ struct FlaskApp {
     memory: MemoryPanel,
     performance: PerformancePanel,
     inspector: InspectorPanel,
+    accessibility: AccessibilityPanel,
+    app_size: AppSizePanel,
 }
 
 impl Tab {
-    const ALL: [(Tab, &'static str, theme::Icon); 6] = [
+    const ALL: [(Tab, &'static str, theme::Icon); 8] = [
         (Tab::Console, "Debug console", theme::Icon::Terminal),
         (Tab::Network, "Requisições", theme::Icon::Network),
         (Tab::Cpu, "CPU", theme::Icon::Cpu),
         (Tab::Memory, "Memória", theme::Icon::Memory),
         (Tab::Performance, "Performance", theme::Icon::Performance),
         (Tab::Inspector, "Flutter Inspector", theme::Icon::Smartphone),
+        (Tab::Accessibility, "Acessibilidade", theme::Icon::Accessibility),
+        (Tab::AppSize, "App Size", theme::Icon::Package),
     ];
 }
 
@@ -177,6 +195,9 @@ impl eframe::App for FlaskApp {
                 });
             });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ctx, |ui| {
+            if self.tab == Tab::AppSize {
+                return self.app_size.show(ui, &self.svc.app_size); // works on local files, no session (SPEC-0013)
+            }
             let Some(id) = snap.active_id.as_ref() else {
                 if bridge.connected() || !snap.sessions.is_empty() {
                     session_ui::empty(ui);
@@ -197,6 +218,11 @@ impl eframe::App for FlaskApp {
                     let debug = active.is_some_and(|s| s.build_mode == Some(BuildMode::Debug));
                     self.inspector.show(ui, &self.svc.inspector, id, debug);
                 }
+                Tab::Accessibility => {
+                    let debug = active.is_some_and(|s| s.build_mode == Some(BuildMode::Debug));
+                    self.accessibility.show(ui, &self.svc.accessibility, id, debug);
+                }
+                Tab::AppSize => {}
                 Tab::Cpu => {
                     let debug = active.is_some_and(|s| s.build_mode == Some(BuildMode::Debug));
                     self.cpu.show(ui, &self.svc.cpu, id, debug);
@@ -214,6 +240,7 @@ impl eframe::App for FlaskApp {
         self.svc.memory.stop();
         self.svc.performance.stop();
         self.svc.inspector.stop();
+        self.rt.block_on(self.svc.accessibility.stop()); // no semantics handle outlives Flask (SPEC-0012)
         self.rt.block_on(self.svc.bridge.stop());
     }
 }
@@ -254,6 +281,8 @@ pub fn run() -> eframe::Result {
                 memory: MemoryPanel::default(),
                 performance: PerformancePanel::default(),
                 inspector: InspectorPanel::default(),
+                accessibility: AccessibilityPanel::default(),
+                app_size: AppSizePanel::default(),
             }))
         }),
     )

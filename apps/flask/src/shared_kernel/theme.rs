@@ -270,6 +270,9 @@ pub enum Icon {
     Play,
     Close,
     Alert,
+    Accessibility,
+    Package,
+    FolderOpen,
 }
 
 impl Icon {
@@ -291,6 +294,9 @@ impl Icon {
             Self::Play => egui::include_image!("../../assets/icons/play.svg"),
             Self::Close => egui::include_image!("../../assets/icons/close.svg"),
             Self::Alert => egui::include_image!("../../assets/icons/alert.svg"),
+            Self::Accessibility => egui::include_image!("../../assets/icons/accessibility.svg"),
+            Self::Package => egui::include_image!("../../assets/icons/package.svg"),
+            Self::FolderOpen => egui::include_image!("../../assets/icons/folder-open.svg"),
         }
     }
 
@@ -377,13 +383,10 @@ pub fn switch(ui: &mut egui::Ui, on: bool, label: &str) -> bool {
 /// Gradient from the panel colour at the plot border to transparent inwards.
 /// Every live chart fades both sides with it (ADR-0011).
 pub fn edge_fade(rect: egui::Rect, solid_left: bool) -> egui::Mesh {
-    let (l, r) = if solid_left {
-        (SURFACE, Color32::TRANSPARENT)
-    } else {
-        (Color32::TRANSPARENT, SURFACE)
-    };
+    let (l, r) = if solid_left { (SURFACE, Color32::TRANSPARENT) } else { (Color32::TRANSPARENT, SURFACE) };
     let mut mesh = egui::Mesh::default();
-    for (pos, color) in [(rect.left_top(), l), (rect.right_top(), r), (rect.right_bottom(), r), (rect.left_bottom(), l)] {
+    for (pos, color) in [(rect.left_top(), l), (rect.right_top(), r), (rect.right_bottom(), r), (rect.left_bottom(), l)]
+    {
         mesh.colored_vertex(pos, color);
     }
     mesh.add_triangle(0, 1, 2);

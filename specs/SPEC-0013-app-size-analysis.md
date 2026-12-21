@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Status | Proposta |
+| Status | Implementada |
 | Contexto | App Size |
 | Criada em | 2026-12-19 |
 | Depende de | — |
