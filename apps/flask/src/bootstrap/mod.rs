@@ -18,7 +18,7 @@ use crate::contexts::network::application::{NetworkService, POLL_INTERVAL};
 use crate::contexts::network::infrastructure::VmNetworkGateway;
 use crate::contexts::network::presentation::NetworkPanel;
 use crate::contexts::performance::application::PerformanceService;
-use crate::contexts::performance::infrastructure::VmPerformanceGateway;
+use crate::contexts::performance::infrastructure::{AtomicFile, VmPerformanceGateway};
 use crate::contexts::performance::presentation::PerformancePanel;
 use crate::contexts::session::application::{SessionService, SessionsSnapshot, VmChannels};
 use crate::contexts::session::infrastructure::VmServiceGatewayImpl;
@@ -53,7 +53,11 @@ async fn compose() -> Result<Services, String> {
     let cpu = CpuProfilerService::new(Arc::new(VmCpuGateway::new(channels.clone())), bus.clone(), MAX_RECORDING);
     let memory =
         MemoryService::new(Arc::new(VmMemoryGateway::new(channels.clone())), bus.clone(), MEMORY_POLL_INTERVAL);
-    let performance = PerformanceService::new(Arc::new(VmPerformanceGateway::new(channels.clone())), bus.clone());
+    let performance = PerformanceService::new(
+        Arc::new(VmPerformanceGateway::new(channels.clone())),
+        Arc::new(AtomicFile),
+        bus.clone(),
+    );
     let inspector = InspectorService::new(Arc::new(VmInspectorGateway::new(channels)), bus.clone());
     let bridge = BridgeService::new(
         Arc::new(WebSocketBridgeTransport::default()),

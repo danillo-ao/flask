@@ -49,7 +49,8 @@ Future<void> flaskHttpPost(String url, String json) async {
   }
 }
 
-// `--dart-define=FLASK_SCREEN=jank` opens the jank screen directly (SPEC-0007 CA-07).
+// `--dart-define=FLASK_SCREEN=jank` opens the jank screen directly (SPEC-0007 CA-07);
+// `FLASK_SCREEN=counter` opens the counter screen (SPEC-0010 CA-07).
 const _startScreen = String.fromEnvironment('FLASK_SCREEN');
 
 class SampleApp extends StatelessWidget {
@@ -57,7 +58,11 @@ class SampleApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    home: _startScreen == 'jank' ? const JankScreen() : const HomeScreen(),
+    home: switch (_startScreen) {
+      'jank' => const JankScreen(),
+      'counter' => const CounterScreen(),
+      _ => const HomeScreen(),
+    },
   );
 }
 
@@ -76,6 +81,12 @@ class HomeScreen extends StatelessWidget {
               MaterialPageRoute<void>(builder: (_) => const JankScreen()),
             ),
             child: const Text('Jank'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const CounterScreen()),
+            ),
+            child: const Text('Contador'),
           ),
         ],
       ),
@@ -117,6 +128,28 @@ class _JankScreenState extends State<JankScreen>
           return Text('${(_ticker.value * 100).round()}');
         },
       ),
+    ),
+  );
+}
+
+/// A counter whose label rebuilds on each tap, for rebuild stats (SPEC-0010 CA-07).
+class CounterScreen extends StatefulWidget {
+  const CounterScreen({super.key});
+
+  @override
+  State<CounterScreen> createState() => _CounterScreenState();
+}
+
+class _CounterScreenState extends State<CounterScreen> {
+  int _count = 0;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Contador')),
+    body: Center(child: Text('$_count')),
+    floatingActionButton: FloatingActionButton(
+      onPressed: () => setState(() => _count++),
+      child: const Text('+'),
     ),
   );
 }
