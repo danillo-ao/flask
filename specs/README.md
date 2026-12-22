@@ -16,7 +16,7 @@ Este índice **não** é imutável: atualize-o no mesmo PR que cria uma spec ou 
 | [SPEC-0001](SPEC-0001-ide-bridge.md) | Bridge entre VS Code e Flask | Bridge | Implementada | — | 0015, 0023, 0024, 0025, 0026 |
 | [SPEC-0002](SPEC-0002-debug-session-attachment.md) | Anexação à sessão de debug | Session | Implementada | 0001 | 0019, 0024, 0025, 0026 |
 | [SPEC-0003](SPEC-0003-debug-console.md) | Debug console | Console | Implementada | 0002 | 0011, 0029, 0030 |
-| [SPEC-0004](SPEC-0004-network-inspector.md) | Inspetor de network | Network | Implementada | 0002 | 0027, 0028 |
+| [SPEC-0004](SPEC-0004-network-inspector.md) | Inspetor de network | Network | Implementada | 0002 | 0027, 0028, 0034 |
 | [SPEC-0005](SPEC-0005-cpu-profiler.md) | CPU profiler | CPU Profiler | Implementada | 0002 | — |
 | [SPEC-0006](SPEC-0006-memory-monitor.md) | Monitor de memória | Memory | Implementada | 0002 | 0008, 0032 |
 | [SPEC-0007](SPEC-0007-frame-performance.md) | Performance de frames | Performance | Implementada | 0002 | 0010, 0031, 0033 |
@@ -46,6 +46,7 @@ Este índice **não** é imutável: atualize-o no mesmo PR que cria uma spec ou 
 | [SPEC-0031](SPEC-0031-slowest-frames.md) | Ranking dos frames mais lentos | Performance | Implementada | 0007, 0010 | — |
 | [SPEC-0032](SPEC-0032-class-retaining-path.md) | Caminho de retenção de uma instância por classe | Memory | Implementada | 0006 | — |
 | [SPEC-0033](SPEC-0033-inspector-toolbar-shortcuts.md) | Atalhos na barra do inspector: expandir tudo, debug paint e rebuilds | Inspector | Implementada | 0007, 0009, 0010, 0018 | — |
+| [SPEC-0034](SPEC-0034-network-detail-placement.md) | Posição do painel de detalhes das requisições | Network | Implementada | 0004 | — |
 
 ## Ordem sugerida de implementação
 

@@ -4,7 +4,7 @@ use super::domain::{
     CaptureSummary, Headers, HttpBody, HttpTransaction, Micros, TransactionStatus, classify_body, is_sensitive_header,
     mask_header, render_body, to_curl,
 };
-use crate::shared_kernel::{SessionId, theme};
+use crate::shared_kernel::{Preferences, SessionId, theme};
 use chrono::TimeZone;
 use eframe::egui;
 use std::collections::HashSet;
@@ -26,6 +26,45 @@ const DETAIL_TABS: [&str; 7] = [
 ];
 /// "Copiado" stays this long on the cURL button.
 const COPIED_FOR: f64 = 2.0;
+/// Room the table keeps under a bottom detail panel: summary line, header and a couple of rows.
+/// Placement toggles and "Fechar" at the top right of the detail panel.
+const CONTROLS_WIDTH: f32 = 112.0;
+const TABLE_FLOOR: f32 = 140.0;
+const DETAIL_MIN_HEIGHT: f32 = 160.0;
+/// Room the table keeps beside a right detail panel: its fixed columns plus some URL.
+// Fixed columns (500) plus gaps, with about 160 left for the URL.
+const TABLE_MIN_WIDTH: f32 = 720.0;
+const DETAIL_MIN_WIDTH: f32 = 320.0;
+
+/// Where the transaction details sit (SPEC-0034): a choice of this screen, not of the domain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DetailPlacement {
+    #[default]
+    Bottom,
+    Right,
+}
+
+impl DetailPlacement {
+    const SECTION: &str = "network";
+    const KEY: &str = "detail_placement";
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Bottom => "bottom",
+            Self::Right => "right",
+        }
+    }
+
+    /// Anything but "right" (missing, unknown, unreadable) is the default, below the table.
+    fn parse(value: Option<&str>) -> Self {
+        if value == Some("right") { Self::Right } else { Self::Bottom }
+    }
+}
+
+/// Tallest the bottom detail panel may grow in an area `available` high, so the table never ends up under it.
+pub fn detail_max_height(available: f32) -> f32 {
+    (available - TABLE_FLOOR).max(DETAIL_MIN_HEIGHT)
+}
 
 /// Text next to "Exportar HAR" (SPEC-0027).
 pub fn har_status(e: &HarExport) -> String {
@@ -104,11 +143,23 @@ fn format_clock(us: Micros) -> String {
     chrono::Local.timestamp_micros(us).single().map_or_else(|| "--:--:--".into(), |t| t.format("%H:%M:%S").to_string())
 }
 
-fn host_path(uri: &str) -> String {
-    url::Url::parse(uri)
+/// Host and path of the URL column, cut to `max` characters from the left: the end of the path is what tells
+/// the requests to one host apart. An unparsable URI is all path.
+fn url_tail(uri: &str, max: usize) -> (String, String) {
+    let (host, path) = url::Url::parse(uri)
         .ok()
-        .and_then(|u| Some(format!("{}{}", u.host_str()?, u.path())))
-        .unwrap_or_else(|| uri.to_string())
+        .and_then(|u| Some((u.host_str()?.to_string(), u.path().to_string())))
+        .unwrap_or_else(|| (String::new(), uri.to_string()));
+    let (h, p) = (host.chars().count(), path.chars().count());
+    if h + p <= max {
+        return (host, path);
+    }
+    let drop = h + p + 1 - max; // one character goes to the ellipsis
+    if drop < h {
+        (format!("…{}", host.chars().skip(drop).collect::<String>()), path)
+    } else {
+        ("…".into(), path.chars().skip(drop - h).collect())
+    }
 }
 
 fn status_color(t: &HttpTransaction) -> egui::Color32 {
@@ -137,9 +188,26 @@ pub struct NetworkPanel {
     /// When "Copiar" was clicked (egui time), for the 2 s "Copiado".
     copied_at: Option<f64>,
     revealed: Revealed,
+    placement: DetailPlacement,
+    /// Where the placement is kept between launches; `None` keeps it for this run only.
+    prefs: Option<Preferences>,
 }
 
 impl NetworkPanel {
+    pub fn new(prefs: Option<Preferences>) -> Self {
+        let saved = prefs.as_ref().and_then(|p| p.get(DetailPlacement::SECTION, DetailPlacement::KEY));
+        Self { placement: DetailPlacement::parse(saved.as_deref()), prefs, ..Self::default() }
+    }
+
+    /// Moves the details at once; the selection, the open tab and revealed headers stay as they are.
+    /// A failed write only means the choice is not kept for the next launch (SPEC-0034 CA-07).
+    fn set_placement(&mut self, placement: DetailPlacement) {
+        self.placement = placement;
+        if let Some(prefs) = &self.prefs {
+            let _ = prefs.set(DetailPlacement::SECTION, DetailPlacement::KEY, placement.as_str());
+        }
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, svc: &Arc<NetworkService>, id: Option<&SessionId>) {
         let Some(id) = id else {
             theme::empty_state(ui, EMPTY, "");
@@ -237,12 +305,28 @@ impl NetworkPanel {
 
     fn after_filters(&mut self, ui: &mut egui::Ui, svc: &Arc<NetworkService>, id: &SessionId, view: &NetworkView) {
         if let Some(t) = &view.selected {
-            egui::TopBottomPanel::bottom("net_detail")
-                .resizable(true)
-                .default_height(300.0)
-                .min_height(160.0)
-                .frame(theme::bar(theme::BG, egui::Margin::ZERO))
-                .show_inside(ui, |ui| self.detail(ui, svc, id, t));
+            let frame = theme::bar(theme::BG, egui::Margin::ZERO);
+            match self.placement {
+                // The table keeps its header and a few rows however far the panel is dragged.
+                DetailPlacement::Bottom => {
+                    egui::TopBottomPanel::bottom("net_detail")
+                        .resizable(true)
+                        .default_height(300.0)
+                        .min_height(DETAIL_MIN_HEIGHT)
+                        .max_height(detail_max_height(ui.available_height()))
+                        .frame(frame)
+                        .show_inside(ui, |ui| self.detail(ui, svc, id, t));
+                }
+                DetailPlacement::Right => {
+                    egui::SidePanel::right("net_detail_side")
+                        .resizable(true)
+                        .default_width(400.0)
+                        .min_width(DETAIL_MIN_WIDTH)
+                        .max_width((ui.available_width() - TABLE_MIN_WIDTH).max(DETAIL_MIN_WIDTH))
+                        .frame(frame)
+                        .show_inside(ui, |ui| self.detail(ui, svc, id, t));
+                }
+            }
         }
         if view.transactions.is_empty() {
             theme::empty_state_with(
@@ -275,12 +359,21 @@ impl NetworkPanel {
             ui.label(theme::small(h));
         };
         ui.style_mut().interaction.selectable_labels = false; // text selection would swallow the row click
-        TableBuilder::new(ui)
+        // egui_extras keeps each column at least as wide as the widest content it once held, and a truncated URL
+        // always fills its column, so the URL column would never shrink after the area does (detail panel on the
+        // right, narrower window) and the table would run under the panel. No column here is resizable or
+        // automatic, so dropping the stored widths every frame just lays the columns out from the current width.
+        let table = TableBuilder::new(ui);
+        table.reset();
+        table
+            // The default 200 pt floor made the table spill under the detail panel when less room was left.
+            .min_scrolled_height(0.0)
+            .max_scroll_height(f32::INFINITY)
             .striped(false)
             .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .column(Column::exact(64.0))
-            .column(Column::remainder().clip(true))
+            .column(Column::remainder().at_least(40.0).clip(true))
             .column(Column::exact(64.0))
             .column(Column::exact(140.0).clip(true))
             .column(Column::exact(80.0))
@@ -300,7 +393,11 @@ impl NetworkPanel {
                         ui.label(theme::mono(&t.method).color(method_color(&t.method)));
                     });
                     row.col(|ui| {
-                        ui.add(egui::Label::new(theme::mono(host_path(&t.uri))).truncate());
+                        let glyph = ui.fonts(|f| f.glyph_width(&egui::FontId::monospace(12.0), '0'));
+                        let (host, path) = url_tail(&t.uri, (ui.available_width() / glyph) as usize);
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label(theme::mono(host).color(theme::TEXT_SOFT));
+                        ui.label(theme::mono(path));
                     });
                     row.col(|ui| {
                         ui.label(theme::mono(status_label(t)).color(status_color(t)));
@@ -338,18 +435,13 @@ impl NetworkPanel {
 
     fn detail(&mut self, ui: &mut egui::Ui, svc: &Arc<NetworkService>, id: &SessionId, t: &HttpTransaction) {
         egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 0)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if let Some(i) = theme::tabs(ui, &DETAIL_TABS, self.tab) {
-                    self.tab = i;
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let close = egui::Button::image(theme::Icon::Close.image(14.0, theme::TEXT_SOFT)).frame(false);
-                    if ui.add(close).on_hover_text("Fechar").clicked() {
-                        let (svc, id) = (svc.clone(), id.clone());
-                        tokio::spawn(async move { svc.select(&id, None).await });
-                    }
-                });
-            });
+            // The buttons sit at the end of the first tab row; the tabs wrap under them when the panel is narrow.
+            let at = egui::pos2(ui.max_rect().right() - CONTROLS_WIDTH, ui.cursor().top());
+            let controls = egui::Rect::from_min_size(at, egui::vec2(CONTROLS_WIDTH, 36.0));
+            self.detail_controls(&mut ui.new_child(egui::UiBuilder::new().max_rect(controls)), svc, id);
+            if let Some(i) = theme::tabs_beside(ui, &DETAIL_TABS, self.tab, CONTROLS_WIDTH + 16.0) {
+                self.tab = i;
+            }
         });
         theme::header_line(ui);
         egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
@@ -370,6 +462,31 @@ impl NetworkPanel {
 }
 
 impl NetworkPanel {
+    /// Placement choice (SPEC-0034) and "Fechar", right-aligned on a tab-high row.
+    fn detail_controls(&mut self, ui: &mut egui::Ui, svc: &Arc<NetworkService>, id: &SessionId) {
+        let size = egui::vec2(CONTROLS_WIDTH, 36.0);
+        ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let close = egui::Button::image(theme::Icon::Close.image(14.0, theme::TEXT_SOFT))
+                .frame(false)
+                .min_size(egui::vec2(28.0, 28.0));
+            if ui.add(close).on_hover_text("Fechar").clicked() {
+                let (svc, id) = (svc.clone(), id.clone());
+                tokio::spawn(async move { svc.select(&id, None).await });
+            }
+            ui.add_space(8.0);
+            for (placement, icon, hint) in [
+                (DetailPlacement::Right, theme::Icon::LayoutRight, "Detalhes à direita"),
+                (DetailPlacement::Bottom, theme::Icon::LayoutBottom, "Detalhes embaixo"),
+            ] {
+                let on = self.placement == placement;
+                if theme::icon_toggle(ui, icon, hint, on).clicked() && !on {
+                    self.set_placement(placement);
+                }
+            }
+        });
+    }
+
     fn curl(&mut self, ui: &mut egui::Ui, t: &HttpTransaction) {
         let cmd = to_curl(t);
         let now = ui.input(|i| i.time);
@@ -400,7 +517,7 @@ fn general(ui: &mut egui::Ui, t: &HttpTransaction) {
         ];
         for (k, v) in rows {
             ui.label(theme::muted(k));
-            ui.label(theme::mono(v));
+            ui.add(egui::Label::new(theme::mono(v)).wrap()); // last column: wraps at the panel edge
             ui.end_row();
         }
     });
@@ -429,23 +546,27 @@ fn phases(ui: &mut egui::Ui, t: &HttpTransaction) {
 fn headers(ui: &mut egui::Ui, h: Option<&Headers>, revealed: &mut Revealed, tx: &str, side: &str) {
     match h {
         Some(h) if !h.is_empty() => {
-            egui::Grid::new("net_headers").num_columns(3).spacing([16.0, 6.0]).show(ui, |ui| {
+            egui::Grid::new("net_headers").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
                 for (k, v) in h {
                     let value = v.join(", ");
                     ui.label(theme::mono(k).color(theme::BLUE));
-                    if is_sensitive_header(k) {
-                        let id = format!("{side}:{}", k.to_lowercase());
-                        let shown = revealed.is_shown(tx, &id);
-                        ui.label(theme::mono(if shown { value } else { mask_header(k, &value) }));
-                        // shortcut: text toggle until the Hugeicons "view"/"view-off" icons are added to assets/icons.
-                        let label = if shown { "Ocultar" } else { "Mostrar" };
-                        if ui.add(egui::Button::new(theme::small(label)).frame(false)).clicked() {
-                            revealed.toggle(tx, &id);
-                        }
-                    } else {
-                        ui.label(theme::mono(value));
-                        ui.label("");
-                    }
+                    // The value is the grid's last column so it wraps at the panel edge; the reveal toggle sits at
+                    // its right end.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        let shown_value = if is_sensitive_header(k) {
+                            let id = format!("{side}:{}", k.to_lowercase());
+                            let shown = revealed.is_shown(tx, &id);
+                            // shortcut: text toggle until the Hugeicons "view"/"view-off" icons are added to assets/icons.
+                            let label = if shown { "Ocultar" } else { "Mostrar" };
+                            if ui.add(egui::Button::new(theme::small(label)).frame(false)).clicked() {
+                                revealed.toggle(tx, &id);
+                            }
+                            if shown { value } else { mask_header(k, &value) }
+                        } else {
+                            value
+                        };
+                        ui.vertical(|ui| ui.add(egui::Label::new(theme::mono(shown_value)).wrap()));
+                    });
                     ui.end_row();
                 }
             });
@@ -483,6 +604,76 @@ fn body(ui: &mut egui::Ui, b: Option<&HttpBody>, h: Option<&Headers>) {
 mod tests {
     use super::*;
 
+    /// A fresh `preferences.json` path in its own temp folder; `content` is written first when given.
+    fn prefs_with(name: &str, content: Option<&str>) -> (Preferences, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("flask-prefs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preferences.json");
+        if let Some(c) = content {
+            std::fs::write(&path, c).unwrap();
+        }
+        (Preferences::new(path.clone()), path)
+    }
+
+    #[test]
+    fn spec_0034_ca_01_without_preferences_the_details_sit_below() {
+        let (prefs, _) = prefs_with("ca01", None);
+        assert_eq!(NetworkPanel::new(Some(prefs)).placement, DetailPlacement::Bottom);
+        assert_eq!(NetworkPanel::new(None).placement, DetailPlacement::Bottom);
+    }
+
+    #[test]
+    fn spec_0034_ca_02_saved_right_opens_on_the_right() {
+        let (prefs, _) = prefs_with("ca02", Some(r#"{"network": {"detail_placement": "right"}}"#));
+        assert_eq!(NetworkPanel::new(Some(prefs)).placement, DetailPlacement::Right);
+    }
+
+    #[test]
+    fn spec_0034_ca_03_invalid_json_or_unknown_value_falls_back_to_below() {
+        for (name, content) in [("ca03a", "{not json"), ("ca03b", r#"{"network": {"detail_placement": "left"}}"#)] {
+            let (prefs, _) = prefs_with(name, Some(content));
+            assert_eq!(NetworkPanel::new(Some(prefs)).placement, DetailPlacement::Bottom, "{content}");
+        }
+    }
+
+    #[test]
+    fn spec_0034_ca_04_choosing_right_is_saved_and_other_fields_stay() {
+        let (prefs, path) = prefs_with("ca04", Some(r#"{"console": {"x": "1"}, "network": {"other": "y"}}"#));
+        let mut panel = NetworkPanel::new(Some(prefs));
+        panel.set_placement(DetailPlacement::Right);
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["network"]["detail_placement"], "right");
+        assert_eq!(saved["network"]["other"], "y");
+        assert_eq!(saved["console"]["x"], "1");
+        assert_eq!(NetworkPanel::new(Some(Preferences::new(path))).placement, DetailPlacement::Right);
+    }
+
+    #[test]
+    fn spec_0034_ca_05_moving_the_details_keeps_the_open_tab_and_revealed_headers() {
+        let mut panel = NetworkPanel { tab: 4, ..NetworkPanel::default() };
+        panel.revealed.toggle("0/1", "resp:set-cookie");
+        panel.set_placement(DetailPlacement::Right);
+        assert_eq!((panel.placement, panel.tab), (DetailPlacement::Right, 4));
+        assert!(panel.revealed.is_shown("0/1", "resp:set-cookie"));
+    }
+
+    #[test]
+    fn spec_0034_ca_06_bottom_panel_leaves_the_table_header_and_a_row() {
+        // From the smallest window Flask allows to a tall one.
+        for h in [420.0, 600.0, 900.0, 1400.0] {
+            assert!(h - detail_max_height(h) >= 32.0 + theme::ROW_HEIGHT, "area {h}");
+        }
+    }
+
+    #[test]
+    fn spec_0034_ca_07_a_failed_write_still_moves_the_details() {
+        let prefs = Preferences::new("/dev/null/flask/preferences.json".into());
+        let mut panel = NetworkPanel::new(Some(prefs));
+        panel.set_placement(DetailPlacement::Right);
+        assert_eq!(panel.placement, DetailPlacement::Right);
+    }
+
     #[test]
     fn formats() {
         assert_eq!(format_duration(None), "…");
@@ -491,7 +682,16 @@ mod tests {
         assert_eq!(format_size(None), "—");
         assert_eq!(format_size(Some(512)), "512 B");
         assert_eq!(format_size(Some(2048)), "2.0 KB");
-        assert_eq!(host_path("http://api.test/v1/x?q=1"), "api.test/v1/x");
+        assert_eq!(url_tail("http://api.test/v1/x?q=1", 40), ("api.test".into(), "/v1/x".into()));
+    }
+
+    #[test]
+    fn url_column_cuts_from_the_left_to_keep_the_end_of_the_path() {
+        let u = "https://api.financee.grunkle.com.br/categories";
+        assert_eq!(url_tail(u, 24), ("…unkle.com.br".into(), "/categories".into()));
+        let u = "https://fpxihazvajjedyjtxhe.supabase.co/rest/v1/use-terms-versions";
+        assert_eq!(url_tail(u, 24), ("…".into(), "t/v1/use-terms-versions".into()));
+        assert_eq!(url_tail(u, 0), ("…".into(), String::new()));
     }
 
     #[test]

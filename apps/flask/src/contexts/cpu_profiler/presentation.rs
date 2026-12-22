@@ -32,7 +32,7 @@ fn library_color(l: Library) -> egui::Color32 {
         Library::App => theme::ACCENT,
         Library::Flutter => theme::BLUE,
         Library::DartSdk => theme::GREEN,
-        Library::Package => theme::WARN,
+        Library::Package => theme::TEXT_SOFT,
     }
 }
 

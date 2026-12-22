@@ -78,7 +78,7 @@ impl InspectorPanel {
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(14)))
             .show_inside(ui, |ui| details(ui, svc, id, selected, &view));
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::SIDEBAR).inner_margin(egui::Margin::same(16)))
+            .frame(egui::Frame::new().fill(theme::WELL).inner_margin(egui::Margin::same(16)))
             .show_inside(ui, |ui| self.preview(ui, svc, id, selected, &view));
     }
 
@@ -193,7 +193,7 @@ impl InspectorPanel {
         };
         ui.painter().rect_filled(rect.shrink2(egui::vec2(6.0, 1.0)), 4.0, fill);
         if r.has_focus() {
-            let focus = egui::Stroke::new(1.5_f32, theme::BLUE);
+            let focus = egui::Stroke::new(1.5_f32, theme::FOCUS);
             ui.painter().rect_stroke(rect.shrink2(egui::vec2(6.0, 1.0)), 4.0, focus, egui::StrokeKind::Inside);
         }
         let x = rect.left() + 12.0 + row.depth as f32 * INDENT;
@@ -206,7 +206,7 @@ impl InspectorPanel {
         }
         // Widgets from the project stand out; SDK and package widgets stay muted.
         let color = if on {
-            egui::Color32::WHITE
+            theme::HEADING
         } else if n.created_by_local_project {
             theme::TEXT
         } else {
@@ -441,7 +441,7 @@ fn layout_box(ui: &mut egui::Ui, l: &WidgetLayout) {
                 egui::Align2::CENTER_CENTER,
                 format!("{} × {}", format_extent(l.width), format_extent(l.height)),
                 egui::FontId::monospace(12.0),
-                egui::Color32::WHITE,
+                theme::HEADING,
             );
             if let Some(f) = l.flex_factor {
                 let fit = l.flex_fit.as_deref().unwrap_or("");

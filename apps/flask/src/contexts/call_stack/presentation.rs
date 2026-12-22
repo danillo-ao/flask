@@ -262,7 +262,7 @@ fn frames(
             let row = rect.shrink2(vec2(2.0, 1.0));
             ui.painter().rect_filled(row, 4.0, fill);
             if r.has_focus() {
-                ui.painter().rect_stroke(row, 4.0, egui::Stroke::new(1.5_f32, theme::BLUE), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(row, 4.0, egui::Stroke::new(1.5_f32, theme::FOCUS), egui::StrokeKind::Inside);
             }
             let color = if f.local { theme::TEXT } else { theme::MUTED };
             let loc = location_label(f);

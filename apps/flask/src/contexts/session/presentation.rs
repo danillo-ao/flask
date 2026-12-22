@@ -66,13 +66,19 @@ pub fn show(ui: &mut egui::Ui, snap: &SessionsSnapshot) -> Option<SidebarAction>
     }
     for s in &snap.sessions {
         let active = snap.active_id.as_ref() == Some(&s.id);
-        let fill = if active { theme::SELECTED } else { egui::Color32::TRANSPARENT };
+        // The active app is lifted onto the panel step with a hairline; the others sit flat in the dock.
+        let (fill, stroke) = if active {
+            (theme::SURFACE, egui::Stroke::new(1.0_f32, theme::BORDER))
+        } else {
+            (egui::Color32::TRANSPARENT, egui::Stroke::NONE)
+        };
         // The card's click sense must be registered before its children, or it sits on top and eats the Remove click.
         let card = egui::UiBuilder::new().sense(egui::Sense::click());
         let r = ui.scope_builder(card, |ui| {
             egui::Frame::new()
                 .fill(fill)
-                .corner_radius(egui::CornerRadius::same(8))
+                .stroke(stroke)
+                .corner_radius(egui::CornerRadius::same(theme::RADIUS_PANEL))
                 .inner_margin(egui::Margin::symmetric(10, 8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -110,7 +116,7 @@ fn header(ui: &mut egui::Ui, s: &SessionView, active: bool, action: &mut Option<
             }
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let color = if active { egui::Color32::WHITE } else { theme::TEXT };
+            let color = if active { theme::HEADING } else { theme::TEXT };
             let name = egui::RichText::new(&s.name).size(13.0).strong().color(color);
             ui.add(egui::Label::new(name).truncate().selectable(false)).on_hover_text(&s.name);
         });
@@ -141,12 +147,13 @@ fn folder_name(path: &str) -> &str {
 fn details(ui: &mut egui::Ui, s: &SessionView) {
     ui.add_space(4.0);
     egui::Frame::new()
-        .fill(theme::BG.gamma_multiply(0.6))
-        .corner_radius(egui::CornerRadius::same(6))
+        .fill(theme::WELL)
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS_CONTROL))
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 3.0);
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+            ui.spacing_mut().interact_size.y = 14.0; // label rows, not control rows
             for (label, value) in [
                 ("VM Service", &s.protocol_version),
                 ("Dart", &s.target.dart_version),
@@ -154,7 +161,7 @@ fn details(ui: &mut egui::Ui, s: &SessionView) {
             ] {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(theme::small(label).color(theme::MUTED));
-                    ui.label(theme::small(value.as_deref().unwrap_or("—")).color(theme::TEXT_SOFT));
+                    ui.label(theme::mono(value.as_deref().unwrap_or("—")).size(11.0).color(theme::TEXT_SOFT));
                 });
             }
             // Isolates flow inline and wrap only when the sidebar runs out of width.

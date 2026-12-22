@@ -3,7 +3,7 @@ pub mod files;
 pub mod theme;
 pub mod time;
 
-pub use files::{AppendFile, AtomicFile, ExportFile, LocalAppendFile};
+pub use files::{AppendFile, AtomicFile, ExportFile, LocalAppendFile, Preferences};
 
 use std::any::Any;
 use std::sync::Arc;

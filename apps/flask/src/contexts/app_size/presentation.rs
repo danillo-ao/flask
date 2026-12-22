@@ -115,7 +115,7 @@ struct Line {
     color: Color32,
 }
 
-const PALETTE: [Color32; 5] = [theme::CHART_BLUE, theme::PURPLE, theme::GREEN, theme::BLUE, theme::WARN];
+const PALETTE: [Color32; 5] = [theme::CHART_BLUE, theme::GREEN, theme::CHART_RASTER, theme::WARN, theme::TEXT_SOFT];
 
 fn status_color(s: DiffStatus) -> Color32 {
     match s {
@@ -360,7 +360,7 @@ impl AppSizePanel {
                         }
                         let last = depth + 1 == names.len();
                         let text = egui::RichText::new(name).size(12.0).color(if last {
-                            Color32::WHITE
+                            theme::HEADING
                         } else {
                             theme::TEXT_SOFT
                         });
@@ -419,7 +419,7 @@ impl AppSizePanel {
         let fill = if r.hovered() { theme::SURFACE } else { Color32::TRANSPARENT };
         ui.painter().rect_filled(rect.shrink2(vec2(6.0, 1.0)), 4.0, fill);
         if r.has_focus() {
-            let focus = egui::Stroke::new(1.5_f32, theme::BLUE);
+            let focus = egui::Stroke::new(1.5_f32, theme::FOCUS);
             ui.painter().rect_stroke(rect.shrink2(vec2(6.0, 1.0)), 4.0, focus, egui::StrokeKind::Inside);
         }
         let x = rect.left() + 12.0 + l.depth as f32 * INDENT;
@@ -493,7 +493,7 @@ fn treemap(ui: &mut egui::Ui, tiles: &[Tile]) -> Option<String> {
         let p = ui.painter();
         p.rect_filled(rect, 3.0, fill);
         if r.has_focus() {
-            p.rect_stroke(rect, 3.0, egui::Stroke::new(1.5_f32, theme::BLUE), egui::StrokeKind::Inside);
+            p.rect_stroke(rect, 3.0, egui::Stroke::new(1.5_f32, theme::FOCUS), egui::StrokeKind::Inside);
         }
         if rect.width() > 56.0 && rect.height() > 34.0 {
             let clip = p.with_clip_rect(rect.shrink(6.0));
@@ -502,7 +502,7 @@ fn treemap(ui: &mut egui::Ui, tiles: &[Tile]) -> Option<String> {
                 egui::Align2::LEFT_TOP,
                 &t.name,
                 egui::FontId::proportional(12.0),
-                Color32::WHITE,
+                theme::HEADING,
             );
             clip.text(
                 rect.left_top() + vec2(8.0, 23.0),

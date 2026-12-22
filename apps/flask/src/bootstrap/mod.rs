@@ -38,7 +38,7 @@ use crate::contexts::session::application::{SessionService, SessionsSnapshot, Vm
 use crate::contexts::session::infrastructure::VmServiceGatewayImpl;
 use crate::contexts::session::presentation as session_ui;
 use crate::contexts::session::public::BuildMode;
-use crate::shared_kernel::{AtomicFile, EventBus, LocalAppendFile, SystemClock, theme};
+use crate::shared_kernel::{AtomicFile, EventBus, LocalAppendFile, Preferences, SystemClock, theme};
 use eframe::egui;
 use std::sync::Arc;
 use std::time::Duration;
@@ -169,9 +169,11 @@ struct FlaskApp {
 }
 
 impl Tab {
+    /// In groups: the running app, its performance, its UI, the project, the link to VS Code.
     const ALL: [(Tab, &'static str, theme::Icon); 11] = [
         (Tab::Console, "Debug console", theme::Icon::Terminal),
         (Tab::Network, "Requisições", theme::Icon::Network),
+        (Tab::CallStack, "Call Stack", theme::Icon::Layers),
         (Tab::Cpu, "CPU", theme::Icon::Cpu),
         (Tab::Memory, "Memória", theme::Icon::Memory),
         (Tab::Performance, "Performance", theme::Icon::Performance),
@@ -179,18 +181,25 @@ impl Tab {
         (Tab::Accessibility, "Acessibilidade", theme::Icon::Accessibility),
         (Tab::AppSize, "App Size", theme::Icon::Package),
         (Tab::DeepLinks, "Deep Links", theme::Icon::Link),
-        (Tab::CallStack, "Call Stack", theme::Icon::Layers),
         (Tab::Bridge, "VS Code Bridge", theme::Icon::Link),
     ];
+    /// Index of the first destination of each group after the first.
+    const GROUP_STARTS: [usize; 4] = [3, 6, 8, 10];
 }
+
+const APP_ICON: &[u8] = include_bytes!("../../assets/app-icon.png");
 
 impl FlaskApp {
     fn sidebar(&mut self, ui: &mut egui::Ui, snap: &SessionsSnapshot) {
         egui::TopBottomPanel::bottom("apps")
-            .frame(theme::bar(theme::SIDEBAR, egui::Margin { left: 2, right: 2, top: 10, bottom: 0 }))
+            .frame(theme::bar(theme::WELL, egui::Margin { left: 8, right: 8, top: 12, bottom: 12 }))
             .show_separator_line(true)
             .show_inside(ui, |ui| {
-                ui.label(theme::small("Apps"));
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(theme::small("Apps"));
+                });
+                ui.add_space(2.0);
                 // No ScrollArea: inside a bottom panel it would be capped at the panel's first-frame height.
                 match session_ui::show(ui, snap) {
                     Some(session_ui::SidebarAction::Select(id)) => self.svc.sessions.select(&id),
@@ -198,18 +207,41 @@ impl FlaskApp {
                     None => {}
                 }
             });
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new("flask").size(17.0).strong().color(egui::Color32::WHITE));
-            ui.label(theme::small("debug tool"));
+        // Brand row as tall as the title bar, so their hairlines meet across the window.
+        egui::TopBottomPanel::top("brand")
+            .exact_height(theme::TOP_BAR_HEIGHT)
+            .frame(theme::bar(theme::WELL, egui::Margin::symmetric(16, 0)))
+            .show_separator_line(true)
+            .show_inside(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let icon = egui::ImageSource::Bytes { uri: "bytes://app-icon.png".into(), bytes: APP_ICON.into() };
+                    let mipmapped = egui::TextureOptions {
+                        mipmap_mode: Some(egui::TextureFilter::Linear),
+                        ..egui::TextureOptions::LINEAR
+                    };
+                    ui.add(egui::Image::new(icon).fit_to_exact_size(egui::vec2(22.0, 22.0)).texture_options(mipmapped));
+                    ui.label(egui::RichText::new("flask").size(16.0).strong().color(theme::HEADING));
+                    ui.label(theme::small("debug tool"));
+                });
+            });
+        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 12)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (i, (tab, label, icon)) in Tab::ALL.into_iter().enumerate() {
+                    if Tab::GROUP_STARTS.contains(&i) {
+                        ui.add_space(6.0);
+                        let y = ui.cursor().top();
+                        let x = ui.max_rect().x_range().shrink(12.0);
+                        ui.painter().hline(x, y, egui::Stroke::new(1.0_f32, theme::BORDER));
+                        ui.add_space(8.0);
+                    }
+                    if theme::nav_item(ui, icon, label, self.tab == tab) {
+                        self.tab = tab;
+                    }
+                }
+            });
         });
-        ui.add_space(12.0);
-        ui.spacing_mut().item_spacing.y = 2.0;
-        for (tab, label, icon) in Tab::ALL {
-            if theme::nav_item(ui, icon, label, self.tab == tab) {
-                self.tab = tab;
-            }
-        }
     }
 }
 
@@ -221,30 +253,31 @@ impl eframe::App for FlaskApp {
         let active = snap.sessions.iter().find(|s| snap.active_id.as_ref() == Some(&s.id));
         egui::TopBottomPanel::bottom("status")
             .exact_height(theme::STATUS_BAR_HEIGHT)
-            .frame(theme::bar(theme::SIDEBAR, egui::Margin::symmetric(16, 0)))
+            .frame(theme::bar(theme::WELL, egui::Margin::symmetric(16, 0)))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     bridge_ui::show(ui, &bridge, snap.active_id.as_ref());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let target = active.map(|s| &s.target);
-                        ui.label(theme::small(session_ui::versions_line(env!("CARGO_PKG_VERSION"), target)));
+                        let versions = session_ui::versions_line(env!("CARGO_PKG_VERSION"), target);
+                        ui.label(theme::mono(versions).size(11.0).color(theme::MUTED));
                     });
                 });
             });
         egui::SidePanel::left("nav")
             .exact_width(theme::SIDEBAR_WIDTH)
             .resizable(false)
-            .frame(theme::bar(theme::SIDEBAR, egui::Margin::symmetric(8, 12)))
+            .frame(theme::bar(theme::WELL, egui::Margin::ZERO))
             .show(ctx, |ui| self.sidebar(ui, &snap));
         let title = Tab::ALL.iter().find(|(t, ..)| *t == self.tab).map_or("", |(_, l, _)| l);
         egui::TopBottomPanel::top("title")
             .exact_height(theme::TOP_BAR_HEIGHT)
-            .frame(theme::bar(theme::SURFACE, egui::Margin::symmetric(16, 0)))
+            .frame(theme::bar(theme::BG, egui::Margin::symmetric(20, 0)))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
-                    ui.label(egui::RichText::new(title).size(15.0).strong().color(egui::Color32::WHITE));
+                    ui.label(egui::RichText::new(title).size(15.0).strong().color(theme::HEADING));
                     if let Some(s) = active {
                         theme::tag(ui, &s.name, theme::TAG_TEXT);
                     }
@@ -351,10 +384,7 @@ pub fn run() -> eframe::Result {
             .with_title("Flask")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([960.0, 600.0])
-            .with_icon(
-                eframe::icon_data::from_png_bytes(include_bytes!("../../assets/app-icon.png"))
-                    .expect("bundled PNG icon"),
-            ),
+            .with_icon(eframe::icon_data::from_png_bytes(APP_ICON).expect("bundled PNG icon")),
         ..Default::default()
     };
     eframe::run_native(
@@ -367,7 +397,9 @@ pub fn run() -> eframe::Result {
                 rt,
                 tab: Tab::Console,
                 console: ConsolePanel::default(),
-                network: NetworkPanel::default(),
+                network: NetworkPanel::new(
+                    FileDiscoveryStore::default_dir().ok().map(|d| Preferences::new(d.join("preferences.json"))),
+                ),
                 cpu: CpuPanel::default(),
                 memory: MemoryPanel::default(),
                 performance: PerformancePanel::default(),

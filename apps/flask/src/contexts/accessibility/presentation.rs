@@ -127,7 +127,7 @@ impl AccessibilityPanel {
         };
         ui.painter().rect_filled(rect, 4.0, fill);
         if r.has_focus() {
-            let focus = egui::Stroke::new(1.5_f32, theme::BLUE);
+            let focus = egui::Stroke::new(1.5_f32, theme::FOCUS);
             ui.painter().rect_stroke(rect, 4.0, focus, egui::StrokeKind::Inside);
         }
         let color = if issue.severity == Severity::Error { theme::RED } else { theme::WARN };
@@ -231,7 +231,7 @@ impl AccessibilityPanel {
         };
         ui.painter().rect_filled(rect.shrink2(egui::vec2(4.0, 1.0)), 4.0, fill);
         if r.has_focus() {
-            let focus = egui::Stroke::new(1.5_f32, theme::BLUE);
+            let focus = egui::Stroke::new(1.5_f32, theme::FOCUS);
             ui.painter().rect_stroke(rect.shrink2(egui::vec2(4.0, 1.0)), 4.0, focus, egui::StrokeKind::Inside);
         }
         let y = rect.center().y;
@@ -247,7 +247,7 @@ impl AccessibilityPanel {
         let color = match worst {
             Some(Severity::Error) => theme::RED,
             Some(Severity::Warning) => theme::WARN,
-            None if on => egui::Color32::WHITE,
+            None if on => theme::HEADING,
             None => theme::TEXT,
         };
         let name_end =

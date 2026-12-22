@@ -130,15 +130,8 @@ impl BridgePanel {
                         action = Some(BridgeAction::Disconnect(link.link_id.clone()));
                     }
                 }
-                ui.columns(2, |cols| {
-                    theme::panel().show(&mut cols[0], |ui| {
-                        ui.set_width(ui.available_width());
-                        how_to_connect(ui);
-                    });
-                    theme::panel().show(&mut cols[1], |ui| {
-                        ui.set_width(ui.available_width());
-                        recent_sessions(ui, status);
-                    });
+                theme::seamed(ui, &[1.0, 1.0], false, |ui, i| {
+                    if i == 0 { how_to_connect(ui) } else { recent_sessions(ui, status) }
                 });
             });
         });
@@ -170,7 +163,7 @@ impl BridgePanel {
     }
 }
 
-/// One link; returns true when "Desconectar" is clicked.
+/// One link; returns true when "Desconectar" is clicked. A silent link turns the card amber (SPEC-0023).
 fn link_card(ui: &mut egui::Ui, link: &IdeLinkInfo) -> bool {
     let (color, frame) = if link.responsive {
         (theme::GREEN, theme::panel())
@@ -181,26 +174,28 @@ fn link_card(ui: &mut egui::Ui, link: &IdeLinkInfo) -> bool {
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.0;
-            let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-            ui.painter().circle_filled(r.center(), 6.0, color);
+            ui.spacing_mut().item_spacing.x = 14.0;
+            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            ui.painter().circle_filled(r.center(), 5.0, color);
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.spacing_mut().item_spacing.y = 4.0;
                 let title = egui::RichText::new(state_label(link)).size(15.0).strong();
-                ui.label(if link.responsive { title.color(egui::Color32::WHITE) } else { title.color(theme::WARN) });
+                ui.label(if link.responsive { title.color(theme::HEADING) } else { title.color(theme::WARN) });
                 let folders =
                     link.workspace_folders.iter().map(|f| f.trim_start_matches("file://")).collect::<Vec<_>>();
                 ui.label(theme::mono(folders.join(", ")).color(theme::TEXT_SOFT));
                 ui.label(theme::muted(versions_label(link)));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 20.0;
                 clicked = ui.button("Desconectar").clicked();
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(theme::muted("Último sinal"));
-                    ui.label(link.last_heartbeat_age.map_or_else(|| "aguardando".into(), ago));
+                    ui.label(theme::small("Último sinal"));
+                    let age = link.last_heartbeat_age.map_or_else(|| "aguardando".into(), ago);
+                    ui.label(theme::mono(age).size(15.0).color(theme::HEADING));
                     if let Some(ms) = link.latency_ms {
-                        ui.label(theme::small(latency_label(ms)));
+                        ui.label(theme::mono(latency_label(ms)).size(11.0).color(theme::MUTED));
                     }
                 });
             });
@@ -209,14 +204,26 @@ fn link_card(ui: &mut egui::Ui, link: &IdeLinkInfo) -> bool {
     clicked
 }
 
+/// Numbered steps on a hairline spine, read top to bottom.
 fn how_to_connect(ui: &mut egui::Ui) {
     ui.label(theme::title("Como conectar"));
-    ui.add_space(4.0);
+    ui.add_space(8.0);
     for (i, step) in HOW_TO_CONNECT.iter().enumerate() {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(theme::muted(format!("{}.", i + 1)));
-            ui.label(egui::RichText::new(*step).size(12.0));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let (r, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+            let p = ui.painter();
+            p.rect(r, 4.0, theme::WELL, egui::Stroke::new(1.0_f32, theme::BORDER), egui::StrokeKind::Inside);
+            p.text(
+                r.center(),
+                egui::Align2::CENTER_CENTER,
+                (i + 1).to_string(),
+                egui::FontId::monospace(11.0),
+                theme::ACCENT,
+            );
+            ui.add(egui::Label::new(egui::RichText::new(*step).size(12.0)).wrap());
         });
+        ui.add_space(2.0);
     }
 }
 
@@ -228,8 +235,8 @@ fn recent_sessions(ui: &mut egui::Ui, status: &BridgeStatus) {
     }
     for s in &status.recent_sessions {
         ui.horizontal(|ui| {
+            ui.label(theme::mono(start_time(s.started_at)).size(11.0).color(theme::MUTED));
             ui.label(egui::RichText::new(&s.name).size(12.0));
-            ui.label(theme::small(start_time(s.started_at)));
         });
     }
 }
@@ -267,59 +274,47 @@ impl LaunchPanel {
         let chosen = view.projects.iter().find(|p| Some(&p.folder_uri) == self.selected.as_ref());
         let mut action = None;
         egui::Frame::new().inner_margin(egui::Margin::same(16)).show(ui, |ui| {
-            let gap = 12.0;
-            let (w, h) = (ui.available_width(), ui.available_height());
-            let left = (w - gap) * 1.6 / 2.6;
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                ui.allocate_ui(egui::vec2(left, h), |ui| {
-                    theme::panel().show(ui, |ui| {
-                        ui.set_min_size(ui.available_size());
-                        theme::empty_state_with(ui, Some(theme::Icon::Smartphone), NO_APP_TITLE, NO_APP_BODY);
-                        ui.add_space(10.0);
-                        ui.vertical_centered(|ui| {
-                            ui.horizontal(|ui| {
-                                let run = theme::primary_button("Executar em debug", theme::Icon::Play);
-                                let enabled =
-                                    view.starting.is_none() && chosen.is_some_and(WorkspaceProject::can_start);
-                                // Center the two buttons: egui has no centered horizontal layout.
-                                ui.add_space((ui.available_width() - 250.0).max(0.0) / 2.0);
-                                if ui.add_enabled(enabled, run).clicked()
-                                    && let Some(p) = chosen
-                                {
-                                    action = Some(LaunchAction::Run {
-                                        link_id: p.link_id.clone(),
-                                        folder_uri: p.folder_uri.clone(),
-                                    });
-                                }
-                                if ui.button("Atualizar lista").clicked() {
-                                    action = Some(LaunchAction::Refresh);
-                                }
+            theme::seamed(ui, &[1.6, 1.0], true, |ui, i| {
+                if i == 1 {
+                    ui.label(theme::title("Projetos no VS Code"));
+                    ui.add_space(4.0);
+                    for p in &view.projects {
+                        self.project_row(ui, p);
+                    }
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                        ui.label(theme::small(format!("Dica: {LAUNCH_TIP}")));
+                    });
+                    return;
+                }
+                theme::empty_state_with(ui, Some(theme::Icon::Smartphone), NO_APP_TITLE, NO_APP_BODY);
+                ui.add_space(16.0);
+                ui.vertical_centered(|ui| {
+                    ui.horizontal(|ui| {
+                        let run = theme::primary_button("Executar em debug", theme::Icon::Play);
+                        let enabled = view.starting.is_none() && chosen.is_some_and(WorkspaceProject::can_start);
+                        // Center the two buttons: egui has no centered horizontal layout.
+                        ui.add_space((ui.available_width() - 250.0).max(0.0) / 2.0);
+                        if ui.add_enabled(enabled, run).clicked()
+                            && let Some(p) = chosen
+                        {
+                            action = Some(LaunchAction::Run {
+                                link_id: p.link_id.clone(),
+                                folder_uri: p.folder_uri.clone(),
                             });
-                            if view.starting.is_some() {
-                                ui.horizontal(|ui| {
-                                    ui.add_space((ui.available_width() - 170.0).max(0.0) / 2.0);
-                                    ui.spinner();
-                                    ui.label(theme::muted("Iniciando pelo VS Code…"));
-                                });
-                            } else if let Some(e) = &view.error {
-                                ui.label(theme::muted(e).color(theme::RED));
-                            }
-                        });
-                    });
-                });
-                ui.allocate_ui(egui::vec2(ui.available_width(), h), |ui| {
-                    theme::panel().show(ui, |ui| {
-                        ui.set_min_size(ui.available_size());
-                        ui.label(theme::title("Projetos no VS Code"));
-                        ui.add_space(4.0);
-                        for p in &view.projects {
-                            self.project_row(ui, p);
                         }
-                        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                            ui.label(theme::small(format!("Dica: {LAUNCH_TIP}")));
-                        });
+                        if ui.button("Atualizar lista").clicked() {
+                            action = Some(LaunchAction::Refresh);
+                        }
                     });
+                    if view.starting.is_some() {
+                        ui.horizontal(|ui| {
+                            ui.add_space((ui.available_width() - 170.0).max(0.0) / 2.0);
+                            ui.spinner();
+                            ui.label(theme::muted("Iniciando pelo VS Code…"));
+                        });
+                    } else if let Some(e) = &view.error {
+                        ui.label(theme::muted(e).color(theme::RED));
+                    }
                 });
             });
         });
@@ -330,23 +325,26 @@ impl LaunchPanel {
         let on = self.selected.as_ref() == Some(&p.folder_uri);
         let r = egui::Frame::new()
             .fill(if on { theme::SELECTED } else { egui::Color32::TRANSPARENT })
-            .corner_radius(egui::CornerRadius::same(6))
+            .corner_radius(egui::CornerRadius::same(theme::RADIUS_CONTROL))
             .inner_margin(egui::Margin::symmetric(8, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(egui::RichText::new(&p.name).size(12.0).strong().color(egui::Color32::WHITE));
-                        ui.label(
-                            theme::mono(p.folder_uri.trim_start_matches("file://")).color(theme::MUTED).size(11.0),
-                        );
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Two text lines tall; name and path shrink (truncated) beside the tag.
+                egui::Sides::new().height(32.0).shrink_left().truncate().show(
+                    ui,
+                    |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            let path = p.folder_uri.trim_start_matches("file://");
+                            ui.label(egui::RichText::new(&p.name).size(12.0).strong().color(theme::HEADING));
+                            ui.label(theme::mono(path).color(theme::MUTED).size(11.0)).on_hover_text(path);
+                        });
+                    },
+                    |ui| {
                         let color = if p.running { theme::GREEN } else { theme::TAG_TEXT };
                         theme::tag(ui, project_tag(p), color);
-                    });
-                });
+                    },
+                );
             })
             .response
             .interact(egui::Sense::click());
@@ -359,23 +357,12 @@ impl LaunchPanel {
 /// Main area while no VS Code window is linked: what is missing and how to fix it.
 pub fn disconnected(ui: &mut egui::Ui) {
     egui::Frame::new().inner_margin(egui::Margin::same(16)).show(ui, |ui| {
-        let gap = 12.0;
-        let (w, h) = (ui.available_width(), ui.available_height());
-        let left = (w - gap) * 1.6 / 2.6;
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            ui.allocate_ui(egui::vec2(left, h), |ui| {
-                theme::panel().show(ui, |ui| {
-                    ui.set_min_size(ui.available_size());
-                    theme::empty_state_with(ui, Some(theme::Icon::Unlink), NOT_LINKED_TITLE, NOT_LINKED_BODY);
-                });
-            });
-            ui.allocate_ui(egui::vec2(ui.available_width(), h), |ui| {
-                theme::panel().show(ui, |ui| {
-                    ui.set_min_size(ui.available_size());
-                    how_to_connect(ui);
-                });
-            });
+        theme::seamed(ui, &[1.6, 1.0], true, |ui, i| {
+            if i == 0 {
+                theme::empty_state_with(ui, Some(theme::Icon::Unlink), NOT_LINKED_TITLE, NOT_LINKED_BODY);
+            } else {
+                how_to_connect(ui);
+            }
         });
     });
 }
