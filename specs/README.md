@@ -13,17 +13,17 @@ Este índice **não** é imutável: atualize-o no mesmo PR que cria uma spec ou 
 
 | Spec | Título | Contexto | Status | Depende de | Alterada por |
 |---|---|---|---|---|---|
-| [SPEC-0001](SPEC-0001-ide-bridge.md) | Bridge entre VS Code e Flask | Bridge | Implementada | — | 0015 |
-| [SPEC-0002](SPEC-0002-debug-session-attachment.md) | Anexação à sessão de debug | Session | Implementada | 0001 | 0019 |
-| [SPEC-0003](SPEC-0003-debug-console.md) | Debug console | Console | Implementada | 0002 | 0011 |
-| [SPEC-0004](SPEC-0004-network-inspector.md) | Inspetor de network | Network | Implementada | 0002 | — |
+| [SPEC-0001](SPEC-0001-ide-bridge.md) | Bridge entre VS Code e Flask | Bridge | Implementada | — | 0015, 0023, 0024, 0025, 0026 |
+| [SPEC-0002](SPEC-0002-debug-session-attachment.md) | Anexação à sessão de debug | Session | Implementada | 0001 | 0019, 0024, 0025, 0026 |
+| [SPEC-0003](SPEC-0003-debug-console.md) | Debug console | Console | Implementada | 0002 | 0011, 0029, 0030 |
+| [SPEC-0004](SPEC-0004-network-inspector.md) | Inspetor de network | Network | Implementada | 0002 | 0027, 0028 |
 | [SPEC-0005](SPEC-0005-cpu-profiler.md) | CPU profiler | CPU Profiler | Implementada | 0002 | — |
-| [SPEC-0006](SPEC-0006-memory-monitor.md) | Monitor de memória | Memory | Implementada | 0002 | 0008 |
-| [SPEC-0007](SPEC-0007-frame-performance.md) | Performance de frames | Performance | Implementada | 0002 | 0010 |
+| [SPEC-0006](SPEC-0006-memory-monitor.md) | Monitor de memória | Memory | Implementada | 0002 | 0008, 0032 |
+| [SPEC-0007](SPEC-0007-frame-performance.md) | Performance de frames | Performance | Implementada | 0002 | 0010, 0031, 0033 |
 | [SPEC-0008](SPEC-0008-memory-chart-inspection.md) | Inspeção do gráfico de memória por hover e clique | Memory | Implementada | 0006 | — |
-| [SPEC-0009](SPEC-0009-flutter-inspector.md) | Flutter inspector | Inspector | Implementada | 0002 | 0018, 0020 |
-| [SPEC-0010](SPEC-0010-enhanced-tracing-and-rebuild-stats.md) | Rastreamento aprimorado, rebuild stats e exportação de timeline | Performance | Implementada | 0007 | — |
-| [SPEC-0011](SPEC-0011-structured-logging.md) | Logging estruturado | Console | Implementada | 0003 | — |
+| [SPEC-0009](SPEC-0009-flutter-inspector.md) | Flutter inspector | Inspector | Implementada | 0002 | 0018, 0020, 0033 |
+| [SPEC-0010](SPEC-0010-enhanced-tracing-and-rebuild-stats.md) | Rastreamento aprimorado, rebuild stats e exportação de timeline | Performance | Implementada | 0007 | 0033 |
+| [SPEC-0011](SPEC-0011-structured-logging.md) | Logging estruturado | Console | Implementada | 0003 | 0029, 0030 |
 | [SPEC-0012](SPEC-0012-accessibility-audit.md) | Auditoria de acessibilidade pela árvore de semântica | Accessibility | Implementada | 0002 | — |
 | [SPEC-0013](SPEC-0013-app-size-analysis.md) | Análise de tamanho do app | App Size | Implementada | — | — |
 | [SPEC-0014](SPEC-0014-deep-link-validation.md) | Validação local de deep links | Deep Links | Implementada | 0001 | — |
@@ -33,6 +33,19 @@ Este índice **não** é imutável: atualize-o no mesmo PR que cria uma spec ou 
 | [SPEC-0018](SPEC-0018-inspector-creation-location.md) | Local de criação dos widgets na árvore do inspector | Inspector | Implementada | 0009 | — |
 | [SPEC-0019](SPEC-0019-late-build-mode-detection.md) | Modo de build detectado depois da conexão | Session | Implementada | 0002 | — |
 | [SPEC-0020](SPEC-0020-inspector-preview-on-demand.md) | Prévia do widget sob demanda no inspector | Inspector | Implementada | 0009 | — |
+| [SPEC-0021](SPEC-0021-continuous-cpu-usage.md) | Uso de CPU contínuo do isolate principal | CPU Profiler | Proposta | 0005 | — |
+| [SPEC-0022](SPEC-0022-session-overview.md) | Visão geral da sessão | Overview | Proposta | 0003, 0004, 0006, 0007, 0021 | — |
+| [SPEC-0023](SPEC-0023-bridge-health-screen.md) | Tela da bridge com a saúde dos vínculos | Bridge | Proposta | 0001 | — |
+| [SPEC-0024](SPEC-0024-start-debugging-from-flask.md) | Iniciar o app em debug pelo VS Code a partir do Flask | Bridge | Proposta | 0001, 0002 | — |
+| [SPEC-0025](SPEC-0025-hot-reload-through-ide.md) | Hot reload e hot restart pelo VS Code | Bridge | Proposta | 0001, 0002 | — |
+| [SPEC-0026](SPEC-0026-session-device-and-versions.md) | Dispositivo e versões da sessão | Session | Proposta | 0001, 0002 | — |
+| [SPEC-0027](SPEC-0027-network-har-and-curl.md) | Exportar HAR e copiar requisição como cURL | Network | Proposta | 0004 | — |
+| [SPEC-0028](SPEC-0028-network-table-summary-and-filters.md) | Resumo, filtros de erro e lentidão, tipo e credenciais mascaradas | Network | Proposta | 0004 | — |
+| [SPEC-0029](SPEC-0029-export-and-persist-logs.md) | Exportar logs e gravá-los em disco | Console | Proposta | 0003, 0011 | — |
+| [SPEC-0030](SPEC-0030-console-level-counts-and-grouping.md) | Contagem por nível e logger, e agrupamento por logger | Console | Proposta | 0003, 0011 | — |
+| [SPEC-0031](SPEC-0031-slowest-frames.md) | Ranking dos frames mais lentos | Performance | Proposta | 0007, 0010 | — |
+| [SPEC-0032](SPEC-0032-class-retaining-path.md) | Caminho de retenção de uma instância por classe | Memory | Proposta | 0006 | — |
+| [SPEC-0033](SPEC-0033-inspector-toolbar-shortcuts.md) | Atalhos na barra do inspector: expandir tudo, debug paint e rebuilds | Inspector | Proposta | 0007, 0009, 0010, 0018 | — |
 
 ## Ordem sugerida de implementação
 
@@ -42,3 +55,4 @@ Este índice **não** é imutável: atualize-o no mesmo PR que cria uma spec ou 
 4. SPEC-0004, 0005, 0006, 0007: independentes entre si, podem ser feitas em paralelo.
 5. Spikes das premissas da SPEC-0015 (URI do DTD no Dart-Code) e da SPEC-0016 (API de apoio do `shared_preferences`) antes de aprová-las.
 6. SPEC-0009, 0011, 0012, 0013, 0014, 0016 e 0017: independentes entre si. SPEC-0010 depois da 0007; SPEC-0015 depois do seu spike.
+7. Specs 0021–0033 (vindas do artefato de referência): spikes das premissas da 0021 (amostras com isolate ocioso) e da 0025 (requisições `hotReload`/`hotRestart` no adapter DAP) antes de aprová-las. A 0022 depende da 0021; a 0028 (CA-08) pressupõe a 0027. As demais são independentes entre si.
