@@ -10,3 +10,4 @@ pub mod memory;
 pub mod network;
 pub mod performance;
 pub mod session;
+pub mod update;

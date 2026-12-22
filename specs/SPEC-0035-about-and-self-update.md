@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Status | Proposta |
+| Status | Implementada |
 | Contexto | Update |
 | Criada em | 2026-12-22 |
 | Depende de | — |

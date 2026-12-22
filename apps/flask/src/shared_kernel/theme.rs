@@ -492,6 +492,7 @@ pub enum Icon {
     Layers,
     LayoutBottom,
     LayoutRight,
+    Info,
 }
 
 impl Icon {
@@ -521,12 +522,23 @@ impl Icon {
             Self::Layers => egui::include_image!("../../assets/icons/layers.svg"),
             Self::LayoutBottom => egui::include_image!("../../assets/icons/layout-bottom.svg"),
             Self::LayoutRight => egui::include_image!("../../assets/icons/layout-right.svg"),
+            Self::Info => egui::include_image!("../../assets/icons/information-circle.svg"),
         }
     }
 
     pub fn image(self, size: f32, color: Color32) -> egui::Image<'static> {
         egui::Image::new(self.source()).fit_to_exact_size(egui::vec2(size, size)).tint(color)
     }
+}
+
+pub const APP_ICON: &[u8] = include_bytes!("../../assets/app-icon.png");
+
+/// The app icon, mipmapped so it stays crisp below its pixel size.
+pub fn app_icon(size: f32) -> egui::Image<'static> {
+    let source = egui::ImageSource::Bytes { uri: "bytes://app-icon.png".into(), bytes: APP_ICON.into() };
+    let mipmapped =
+        egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+    egui::Image::new(source).fit_to_exact_size(egui::vec2(size, size)).texture_options(mipmapped)
 }
 
 /// Button with a leading icon, the same size and tone as a plain button.
@@ -567,8 +579,9 @@ pub fn search_field(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32
 }
 
 /// Sidebar navigation row: icon, label, full width. The current row is lifted, its icon amber and
-/// marked by an amber bar on the left edge. Returns true when clicked.
-pub fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool) -> bool {
+/// marked by an amber bar on the left edge. `badge` puts an amber dot at the right end, its text
+/// spoken with the label and shown on hover. Returns true when clicked.
+pub fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool, badge: Option<&str>) -> bool {
     let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
     let t = ui.ctx().animate_bool_with_time_and_easing(r.id, r.hovered() && !on, DUR_MICRO, EASE_OUT);
     let radius = CornerRadius::same(RADIUS_CONTROL);
@@ -596,7 +609,17 @@ pub fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool) -> bool {
         egui::FontId::proportional(13.0),
         color,
     );
-    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, label));
+    // State indication, rare: a short fade in, interrupted cleanly if the state flips back.
+    let shown = ui.ctx().animate_bool_with_time_and_easing(r.id.with("badge"), badge.is_some(), DUR_SHORT, EASE_OUT);
+    if shown > 0.0 {
+        ui.painter().circle_filled(egui::pos2(rect.right() - 14.0, rect.center().y), 3.5, ACCENT.gamma_multiply(shown));
+    }
+    let spoken = badge.map_or_else(|| label.to_string(), |b| format!("{label}, {b}"));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, &spoken));
+    let r = match badge {
+        Some(b) => r.on_hover_text(b),
+        None => r,
+    };
     r.clicked()
 }
 

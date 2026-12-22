@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Status | Proposta |
+| Status | Aceita |
 | Data | 2026-12-22 |
 | Substitui | — |
 | Complementa | [ADR-0005](0005-distribuicao-sem-app-sandbox.md), [ADR-0007](0007-flask-app-em-rust.md) |
