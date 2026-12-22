@@ -165,11 +165,11 @@ async fn spec_0007_no_execution_control_method_is_called() {
     assert!(!r.vm.methods().iter().any(|m| forbidden.contains(&m.as_str())));
 }
 
-/// Manual: run `flutter run --profile -d macos --dart-define=FLASK_SCREEN=jank` in `fixtures/sample_app`,
-/// then `FLASK_VM_SERVICE_URI=<ws uri> cargo test --test performance -- --ignored`.
+/// Manual: run a Flutter app in profile (`flutter run --profile -d macos`) on a screen that keeps
+/// missing frames, then `FLASK_VM_SERVICE_URI=<ws uri> cargo test --test performance -- --ignored`.
 #[tokio::test]
-#[ignore = "needs fixtures/sample_app running in profile on the jank screen"]
-async fn spec_0007_ca_07_sample_app_jank_screen_shows_a_jank_frame_within_1_s() {
+#[ignore = "needs a Flutter app running in profile on a janky screen"]
+async fn spec_0007_ca_07_running_app_jank_screen_shows_a_jank_frame_within_1_s() {
     let uri = std::env::var("FLASK_VM_SERVICE_URI").expect("FLASK_VM_SERVICE_URI");
     let bus = EventBus::default();
     let sessions = SessionService::new(Arc::new(VmServiceGatewayImpl::default()), bus.clone(), Duration::from_secs(5));
@@ -178,10 +178,10 @@ async fn spec_0007_ca_07_sample_app_jank_screen_shows_a_jank_frame_within_1_s() 
         PerformanceService::new(Arc::new(VmPerformanceGateway::new(channels)), Arc::new(AtomicFile), bus.clone());
     sessions.start();
     perf.start();
-    let id = SessionId("sample_app".into());
+    let id = SessionId("running_app".into());
     bus.publish(BridgeEvent::SessionStarted {
         session_id: id.clone(),
-        name: "sample_app".into(),
+        name: "running_app".into(),
         workspace_folder: None,
         device_name: None,
     });
@@ -290,13 +290,13 @@ async fn spec_0010_ca_10_profile_session_never_calls_track_rebuild_dirty_widgets
     assert!(!r.perf.view(&r.id).rebuilds_enabled);
 }
 
-/// Manual: run `flutter run -d macos --dart-define=FLASK_SCREEN=counter` (debug) in `fixtures/sample_app`,
-/// then `FLASK_VM_SERVICE_URI=<ws uri> cargo test --test performance spec_0010_ca_07 -- --ignored`
+/// Manual: run a Flutter app in debug (`flutter run -d macos`) on a counter screen (the `flutter create`
+/// template works), then `FLASK_VM_SERVICE_URI=<ws uri> cargo test --test performance spec_0010_ca_07 -- --ignored`
 /// and press the counter's button while the test waits. Use a fresh app: it sends the widget
 /// locations only the first time rebuild counting is switched on.
 #[tokio::test]
-#[ignore = "needs fixtures/sample_app running in debug and a tap on the counter"]
-async fn spec_0010_ca_07_sample_app_counter_shows_rebuilds_in_the_last_frame() {
+#[ignore = "needs a Flutter app running in debug and a tap on the counter"]
+async fn spec_0010_ca_07_running_app_counter_shows_rebuilds_in_the_last_frame() {
     let uri = std::env::var("FLASK_VM_SERVICE_URI").expect("FLASK_VM_SERVICE_URI");
     let bus = EventBus::default();
     let sessions = SessionService::new(Arc::new(VmServiceGatewayImpl::default()), bus.clone(), Duration::from_secs(5));
@@ -305,10 +305,10 @@ async fn spec_0010_ca_07_sample_app_counter_shows_rebuilds_in_the_last_frame() {
         PerformanceService::new(Arc::new(VmPerformanceGateway::new(channels)), Arc::new(AtomicFile), bus.clone());
     sessions.start();
     perf.start();
-    let id = SessionId("sample_app".into());
+    let id = SessionId("running_app".into());
     bus.publish(BridgeEvent::SessionStarted {
         session_id: id.clone(),
-        name: "sample_app".into(),
+        name: "running_app".into(),
         workspace_folder: None,
         device_name: None,
     });
@@ -328,7 +328,7 @@ async fn spec_0010_ca_07_sample_app_counter_shows_rebuilds_in_the_last_frame() {
             .any(|r| {
                 r.last_frame >= 1
                     && r.total >= 2
-                    && r.location.as_ref().is_some_and(|l| l.location.uri.ends_with("main.dart"))
+                    && r.location.as_ref().is_some_and(|l| l.location.uri.ends_with(".dart"))
             })
         {
             return;

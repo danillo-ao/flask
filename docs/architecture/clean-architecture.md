@@ -90,6 +90,6 @@ extensions/vscode-flask-bridge/
 1. Spec aprovada que diz em qual contexto ela vive.
 2. Domínio primeiro: modelo e invariantes com testes unitários.
 3. Caso de uso e portas na aplicação, testados com fakes.
-4. Adaptador na infraestrutura, testado contra o `sample_app`.
+4. Adaptador na infraestrutura, testado contra um app Flutter rodando de verdade.
 5. Interface na apresentação.
 6. Ligação no `bootstrap`.

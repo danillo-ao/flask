@@ -37,7 +37,11 @@ use crate::contexts::performance::presentation::PerformancePanel;
 use crate::contexts::session::application::{SessionService, SessionsSnapshot, VmChannels};
 use crate::contexts::session::infrastructure::VmServiceGatewayImpl;
 use crate::contexts::session::presentation as session_ui;
-use crate::contexts::session::public::BuildMode;
+use crate::contexts::session::public::{BuildMode, SessionStatus};
+use crate::contexts::update::application::UpdateService;
+use crate::contexts::update::domain::AppVersion;
+use crate::contexts::update::infrastructure::{BundleInstaller, GithubReleaseFeed};
+use crate::contexts::update::presentation as about_ui;
 use crate::shared_kernel::{AtomicFile, EventBus, LocalAppendFile, Preferences, SystemClock, theme};
 use eframe::egui;
 use std::sync::Arc;
@@ -60,6 +64,7 @@ struct Services {
     app_size: Arc<AppSizeService>,
     deep_links: Arc<DeepLinksService>,
     call_stack: Arc<CallStackService>,
+    update: Arc<UpdateService>,
 }
 
 /// Wires every context to the bus and starts the bridge.
@@ -106,6 +111,16 @@ async fn compose() -> Result<Services, String> {
         BridgeTiming::default(),
     );
     let launcher = DebugLauncher::new(bridge.clone(), Arc::new(LocalProjectFiles), bus);
+    // A Cargo version that is not MAJOR.MINOR.PATCH fails the SPEC-0035 CA-14 test first.
+    let running = AppVersion::parse(env!("CARGO_PKG_VERSION")).expect("CARGO_PKG_VERSION is MAJOR.MINOR.PATCH");
+    let exe = std::env::current_exe().and_then(|p| p.canonicalize()).unwrap_or_default();
+    let update = UpdateService::new(
+        Arc::new(GithubReleaseFeed::new(running)),
+        Arc::new(BundleInstaller::default()),
+        Arc::new(SystemClock),
+        running,
+        &exe,
+    );
     // Subscribers first, so no event published by the bridge is missed.
     sessions.start();
     console.start();
@@ -118,6 +133,7 @@ async fn compose() -> Result<Services, String> {
     call_stack.start();
     launcher.start();
     bridge.start().await?;
+    update.start(); // once per opening (SPEC-0035 CA-05)
     Ok(Services {
         bridge,
         launcher,
@@ -132,6 +148,7 @@ async fn compose() -> Result<Services, String> {
         app_size,
         deep_links,
         call_stack,
+        update,
     })
 }
 
@@ -148,6 +165,7 @@ enum Tab {
     DeepLinks,
     CallStack,
     Bridge,
+    About,
 }
 
 struct FlaskApp {
@@ -169,8 +187,8 @@ struct FlaskApp {
 }
 
 impl Tab {
-    /// In groups: the running app, its performance, its UI, the project, the link to VS Code.
-    const ALL: [(Tab, &'static str, theme::Icon); 11] = [
+    /// In groups: the running app, its performance, its UI, the project, the link to VS Code, Flask itself.
+    const ALL: [(Tab, &'static str, theme::Icon); 12] = [
         (Tab::Console, "Debug console", theme::Icon::Terminal),
         (Tab::Network, "Requisições", theme::Icon::Network),
         (Tab::CallStack, "Call Stack", theme::Icon::Layers),
@@ -182,12 +200,11 @@ impl Tab {
         (Tab::AppSize, "App Size", theme::Icon::Package),
         (Tab::DeepLinks, "Deep Links", theme::Icon::Link),
         (Tab::Bridge, "VS Code Bridge", theme::Icon::Link),
+        (Tab::About, "Sobre", theme::Icon::Info),
     ];
     /// Index of the first destination of each group after the first.
-    const GROUP_STARTS: [usize; 4] = [3, 6, 8, 10];
+    const GROUP_STARTS: [usize; 5] = [3, 6, 8, 10, 11];
 }
-
-const APP_ICON: &[u8] = include_bytes!("../../assets/app-icon.png");
 
 impl FlaskApp {
     fn sidebar(&mut self, ui: &mut egui::Ui, snap: &SessionsSnapshot) {
@@ -215,16 +232,12 @@ impl FlaskApp {
             .show_inside(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let icon = egui::ImageSource::Bytes { uri: "bytes://app-icon.png".into(), bytes: APP_ICON.into() };
-                    let mipmapped = egui::TextureOptions {
-                        mipmap_mode: Some(egui::TextureFilter::Linear),
-                        ..egui::TextureOptions::LINEAR
-                    };
-                    ui.add(egui::Image::new(icon).fit_to_exact_size(egui::vec2(22.0, 22.0)).texture_options(mipmapped));
+                    ui.add(theme::app_icon(22.0));
                     ui.label(egui::RichText::new("flask").size(16.0).strong().color(theme::HEADING));
                     ui.label(theme::small("debug tool"));
                 });
             });
+        let restart_pending = about_ui::needs_restart(&self.svc.update.view().state);
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 12)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -236,7 +249,8 @@ impl FlaskApp {
                         ui.painter().hline(x, y, egui::Stroke::new(1.0_f32, theme::BORDER));
                         ui.add_space(8.0);
                     }
-                    if theme::nav_item(ui, icon, label, self.tab == tab) {
+                    let badge = (tab == Tab::About && restart_pending).then_some(about_ui::NAV_HINT);
+                    if theme::nav_item(ui, icon, label, self.tab == tab, badge) {
                         self.tab = tab;
                     }
                 }
@@ -284,6 +298,19 @@ impl eframe::App for FlaskApp {
                 });
             });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ctx, |ui| {
+            if self.tab == Tab::About {
+                // Works without a session (SPEC-0035).
+                let connected = snap.sessions.iter().any(|s| s.status == SessionStatus::Connected);
+                match about_ui::show(ui, &self.svc.update.view(), connected) {
+                    Some(about_ui::AboutAction::Check) => self.svc.update.check(),
+                    Some(about_ui::AboutAction::Restart) => match self.svc.update.restart() {
+                        Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close), // `on_exit` still runs
+                        Err(e) => eprintln!("Flask não conseguiu agendar o reinício: {e}"),
+                    },
+                    None => {}
+                }
+                return;
+            }
             if self.tab == Tab::AppSize {
                 return self.app_size.show(ui, &self.svc.app_size); // works on local files, no session (SPEC-0013)
             }
@@ -344,7 +371,7 @@ impl eframe::App for FlaskApp {
                     let debug = active.is_some_and(|s| s.build_mode == Some(BuildMode::Debug));
                     self.accessibility.show(ui, &self.svc.accessibility, id, debug);
                 }
-                Tab::AppSize | Tab::DeepLinks | Tab::Bridge => {}
+                Tab::AppSize | Tab::DeepLinks | Tab::Bridge | Tab::About => {}
                 Tab::CallStack => self.call_stack.show(ui, &self.svc.call_stack, id),
                 Tab::Cpu => {
                     let debug = active.is_some_and(|s| s.build_mode == Some(BuildMode::Debug));
@@ -384,7 +411,7 @@ pub fn run() -> eframe::Result {
             .with_title("Flask")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([960.0, 600.0])
-            .with_icon(eframe::icon_data::from_png_bytes(APP_ICON).expect("bundled PNG icon")),
+            .with_icon(eframe::icon_data::from_png_bytes(theme::APP_ICON).expect("bundled PNG icon")),
         ..Default::default()
     };
     eframe::run_native(

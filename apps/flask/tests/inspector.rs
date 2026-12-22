@@ -256,9 +256,9 @@ async fn spec_0009_full_tree_deeper_than_json_default_limit_loads() {
     assert_eq!(v.root.map(|n| n.count()), Some(300));
 }
 
-/// Connects to the real `fixtures/sample_app` at `FLASK_VM_SERVICE_URI` and waits for the tree.
+/// Connects to a real Flutter app at `FLASK_VM_SERVICE_URI` and waits for the tree.
 /// `patience`: how long to wait for the tree.
-async fn sample_app_session(patience: Duration) -> (Arc<SessionService>, Arc<InspectorService>, SessionId) {
+async fn running_app_session(patience: Duration) -> (Arc<SessionService>, Arc<InspectorService>, SessionId) {
     let uri = std::env::var("FLASK_VM_SERVICE_URI").expect("FLASK_VM_SERVICE_URI");
     let bus = EventBus::default();
     let sessions = SessionService::new(Arc::new(VmServiceGatewayImpl::default()), bus.clone(), Duration::from_secs(5));
@@ -266,10 +266,10 @@ async fn sample_app_session(patience: Duration) -> (Arc<SessionService>, Arc<Ins
     let insp = InspectorService::new(Arc::new(VmInspectorGateway::new(channels)), Arc::new(NoRebuilds), bus.clone());
     sessions.start();
     insp.start();
-    let id = SessionId("sample_app".into());
+    let id = SessionId("running_app".into());
     bus.publish(BridgeEvent::SessionStarted {
         session_id: id.clone(),
-        name: "sample_app".into(),
+        name: "running_app".into(),
         workspace_folder: None,
         device_name: None,
     });
@@ -290,33 +290,33 @@ fn find<'a>(n: &'a Node, pred: &dyn Fn(&Node) -> bool) -> Option<&'a Node> {
     if pred(n) { Some(n) } else { n.children.iter().find_map(|c| find(c, pred)) }
 }
 
-/// Manual: run `flutter run -d macos` in `fixtures/sample_app`, then
+/// Manual: run any Flutter app built on `MaterialApp` in debug (`flutter run -d macos`), then
 /// `FLASK_VM_SERVICE_URI=<ws uri> cargo test --test inspector -- --ignored`.
 #[tokio::test]
-#[ignore = "needs fixtures/sample_app running in debug"]
-async fn spec_0009_ca_01_sample_app_tree_has_a_local_material_app() {
-    let (_sessions, insp, id) = sample_app_session(Duration::from_secs(3)).await;
+#[ignore = "needs a Flutter app running in debug"]
+async fn spec_0009_ca_01_running_app_tree_has_a_local_material_app() {
+    let (_sessions, insp, id) = running_app_session(Duration::from_secs(3)).await;
     let root = insp.view(&id).root.unwrap();
     assert!(find(&root, &|n| n.widget_runtime_type == "MaterialApp" && n.created_by_local_project).is_some());
 }
 
-/// Manual, same as above.
+/// Manual, same as above. The topmost local widget is the one the app passes to `runApp` in `main`.
 #[tokio::test]
-#[ignore = "needs fixtures/sample_app running in debug"]
-async fn spec_0018_ca_02_sample_app_node_has_its_creation_location_in_main_dart() {
-    let (_sessions, insp, id) = sample_app_session(Duration::from_secs(3)).await;
+#[ignore = "needs a Flutter app running in debug"]
+async fn spec_0018_ca_02_running_app_root_widget_has_its_creation_location_in_main_dart() {
+    let (_sessions, insp, id) = running_app_session(Duration::from_secs(3)).await;
     let root = insp.view(&id).root.unwrap();
-    let app = find(&root, &|n| n.widget_runtime_type == "SampleApp").expect("SampleApp node");
+    let app = find(&root, &|n| n.created_by_local_project).expect("a local-project node");
     let file = &app.creation_location.as_ref().expect("creationLocation").uri;
     assert!(file.ends_with("lib/main.dart"), "{file}");
 }
 
-/// Manual: start `fixtures/sample_app` with `flutter run -d macos --start-paused`, run
+/// Manual: start a Flutter app with `flutter run -d macos --start-paused`, run
 /// `FLASK_VM_SERVICE_URI=<ws uri> cargo test --test inspector -- --ignored spec_0019` and resume the app within 60 s.
 #[tokio::test]
-#[ignore = "needs fixtures/sample_app started paused in debug"]
-async fn spec_0019_ca_05_sample_app_started_paused_ends_up_debug_with_a_tree() {
-    let (sessions, insp, id) = sample_app_session(Duration::from_secs(60)).await;
+#[ignore = "needs a Flutter app started paused in debug"]
+async fn spec_0019_ca_05_running_app_started_paused_ends_up_debug_with_a_tree() {
+    let (sessions, insp, id) = running_app_session(Duration::from_secs(60)).await;
     let mode = sessions.current().sessions.first().and_then(|s| s.build_mode);
     assert_eq!(mode, Some(flask::contexts::session::public::BuildMode::Debug));
     assert!(insp.view(&id).root.is_some());

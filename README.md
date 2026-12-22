@@ -66,7 +66,6 @@ O app não importa nenhum pacote do Flask, não é recompilado e não sabe que o
 flask/
 ├── apps/flask/                  # app desktop em Rust (macOS), empacotado em .dmg
 ├── extensions/vscode-flask-bridge/  # extensão do VS Code (TypeScript)
-├── fixtures/sample_app/         # app Flutter usado nos testes de integração
 ├── specs/                       # specs (fonte da verdade do comportamento)
 └── docs/                        # produto, arquitetura, domínio, processo, ADRs
 ```

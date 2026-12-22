@@ -30,7 +30,7 @@ Este arquivo vale para qualquer agente de IA (Claude Code, Codex, Copilot etc.).
 ## 4. Testes
 
 - Todo critério de aceite (`CA-xx`) de uma spec tem pelo menos um teste cujo nome cita o id: `SPEC-0004 CA-03: ...`.
-- Domínio: testes unitários puros (`#[cfg(test)]`). Aplicação e infraestrutura: testes de integração em `apps/flask/tests/` contra um VM Service falso em processo e contra a bridge com WebSocket real. Verificação contra `fixtures/sample_app` rodando de verdade é manual (ver `docs/process/conventions.md`).
+- Domínio: testes unitários puros (`#[cfg(test)]`). Aplicação e infraestrutura: testes de integração em `apps/flask/tests/` contra um VM Service falso em processo e contra a bridge com WebSocket real. Verificação contra um app Flutter rodando de verdade é manual (ver `docs/process/conventions.md`).
 - Convenções completas em [docs/process/conventions.md](docs/process/conventions.md).
 
 ## 5. Front-end

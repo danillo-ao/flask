@@ -63,4 +63,4 @@ Antes de escrever qualquer código de tela:
 
 - Atualize **apenas** a linha `Status` da spec e a linha dela no índice `specs/README.md`: `Em implementação` se faltar CA, `Implementada` se todos os CA têm teste passando. Nenhuma outra edição em spec ou ADR mesclados.
 - Sugira branch `spec/NNNN-slug` e commit em português no formato `feat(<contexto>): <resumo> [SPEC-NNNN]`. Só faça commit ou push se o usuário pedir.
-- Relate: spec implementada, CA cobertos (e os que faltam), testes rodados, o que não foi verificado manualmente contra `fixtures/sample_app`.
+- Relate: spec implementada, CA cobertos (e os que faltam), testes rodados, o que não foi verificado manualmente contra um app Flutter rodando de verdade.
