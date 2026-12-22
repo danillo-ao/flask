@@ -22,3 +22,4 @@ Formato do arquivo: `docs/adr/NNNN-slug.md`, com as seções Contexto, Decisão,
 | [0010](0010-artefato-de-referencia-do-front-end.md) | Artefato de referência obrigatório no front-end | Aceita |
 | [0011](0011-graficos-ao-vivo-movimento-continuo-e-fade-lateral.md) | Gráficos ao vivo: movimento contínuo e fade nas laterais | Aceita |
 | [0012](0012-sistema-visual-bancada.md) | Sistema visual "Bancada" | Proposta |
+| [0013](0013-atualizacao-pelas-releases-do-github.md) | Atualização automática pelas releases do GitHub | Proposta |
