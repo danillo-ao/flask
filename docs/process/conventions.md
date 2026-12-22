@@ -60,20 +60,20 @@ Escopos válidos: `bridge`, `session`, `console`, `network`, `cpu`, `memory`, `p
 |---|---|---|
 | domain | Unitário (`#[cfg(test)]` no próprio arquivo) | Nenhuma |
 | application | Integração em `tests/` | VM Service falso em processo (`tests/support`); portas com fakes escritos à mão, sem framework de mock |
-| infrastructure | Integração em `tests/` | VM Service falso e cliente WebSocket real na bridge. Conferência contra `fixtures/sample_app` em debug no macOS é manual, antes de cada release |
+| infrastructure | Integração em `tests/` | VM Service falso e cliente WebSocket real na bridge. Conferência contra um app Flutter rodando de verdade (qualquer projeto, sem mudança nele) é manual, antes de cada release |
 | presentation | Unitário das funções puras de formatação e rótulos | Nenhuma (`egui` não tem widget tests; a UI é conferida a olho) |
 | extensão | Unitário + `@vscode/test-electron` | Servidor de bridge falso |
 
 - O nome do teste começa com o id do critério de aceite: `fn spec_0004_ca_03_exibe_status_500_em_vermelho()`.
 - Teste que depende de tempo usa intervalos curtos injetados (`poll_interval`, `handshake_timeout`) e espera por condição (`wait_until`), nunca `sleep` fixo para sincronizar.
-- `fixtures/sample_app` tem telas que geram cada sinal que o Flask observa (requisições HTTP, alocação, frames lentos, logs, exceções). Novas specs que precisam de um sinal novo adicionam a tela ao fixture.
+- O repositório não tem app Flutter de exemplo. Os testes manuais (`#[ignore]`) se conectam ao app que estiver rodando, pela URI do VM Service em `FLASK_VM_SERVICE_URI` (ou pelo caminho do projeto em `FLASK_FLUTTER_PROJECT`), e cada um diz no comentário qual tela ou sinal o app precisa ter. Um critério de aceite que cita o `sample_app` é conferido num app equivalente.
 
 ## Release
 
 A release é feita localmente com `make release` (`scripts/release.sh`), sem CI:
 
 1. Suba a versão em `apps/flask/Cargo.toml` e rode `cargo check` em `apps/flask` para atualizar o `Cargo.lock`. Se a extensão mudou desde a última release (`src/`, `package.json` ou `tsconfig.json`), suba também a versão em `extensions/vscode-flask-bridge/package.json`; as duas versões são independentes. Faça o merge na `main`.
-2. Faça a conferência manual contra `fixtures/sample_app` (seção Testes).
+2. Faça a conferência manual contra um app Flutter rodando de verdade (seção Testes).
 3. Na `main` limpa e igual a `origin/main`, com `gh auth login` feito, rode `make release`. Para assinar e notarizar o `.dmg` ([ADR-0005](../adr/0005-distribuicao-sem-app-sandbox.md)), defina antes `FLASK_SIGN_IDENTITY` e `FLASK_NOTARY_PROFILE`.
 
 O script sempre gera o instalável `Flask-<versão>.dmg` em `apps/flask/target/dist/`. O `flask-bridge-<versão da extensão>.vsix` só é gerado e publicado quando a extensão mudou desde a tag `v*` anterior (ou na primeira release). Depois ele cria e envia a tag anotada `v<versão>` (versão do app) e publica a release no GitHub com os arquivos gerados e notas a partir dos commits. Ele para sem criar nada se a tag já existir, se a extensão mudou sem subir de versão ou se a árvore não estiver limpa antes ou depois da build.

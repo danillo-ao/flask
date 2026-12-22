@@ -83,7 +83,7 @@ async fn spec_0012_ca_07_enable_and_analyze_evaluates_ensure_semantics_on_the_bi
 
 #[tokio::test]
 async fn spec_0012_ca_09_a_button_without_label_is_listed_as_missing_label() {
-    // The sample_app's unlabeled icon button, as the framework dumps it; on the device it is checked by hand.
+    // An unlabeled icon button, as the framework dumps it; on the device it is checked by hand.
     let r = rig(true).await;
     r.svc.enable_and_analyze(&r.id).await;
     let view = r.svc.view(&r.id);
