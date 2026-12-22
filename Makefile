@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 .PHONY: help setup setup-app setup-ext setup-fixture run run-fixture \
-        build-ext install-ext watch-ext test test-app test-ext dmg \
+        build-ext package-ext install-ext watch-ext test test-app test-ext dmg release \
         analyze format check clean
 
 APP := apps/flask
@@ -32,11 +32,13 @@ build-ext: ## Compila a extensão VS Code
 	cd $(EXT) && pnpm run build
 
 # Empacota num diretório limpo com `npm install --omit=dev` porque o vsce não entende o node_modules do pnpm.
-install-ext: build-ext ## Empacota e instala/atualiza a extensão no VS Code com a build local
+package-ext: build-ext ## Empacota a extensão em target/ext-stage/flask-bridge.vsix
 	rm -rf $(EXT_STAGE) && mkdir -p $(EXT_STAGE)
 	cp $(EXT)/package.json $(EXT_STAGE)/ && cp -R $(EXT)/out $(EXT_STAGE)/out
 	cd $(EXT_STAGE) && npm install --omit=dev --no-package-lock --silent \
 		&& npx --yes @vscode/vsce package --skip-license --allow-missing-repository -o flask-bridge.vsix
+
+install-ext: package-ext ## Instala/atualiza a extensão no VS Code com a build local
 	code --install-extension $(EXT_STAGE)/flask-bridge.vsix --force
 	@echo "Recarregue o VS Code (Developer: Reload Window) para ativar a nova versão."
 
@@ -50,6 +52,9 @@ test-app: ## Testes do app (unitários + integração contra VM Service e bridge
 
 dmg: ## Gera target/dist/Flask-<versão>.dmg (assina se FLASK_SIGN_IDENTITY estiver definido)
 	$(APP)/packaging/macos/build-dmg.sh
+
+release: ## Builda o .dmg (e o .vsix se a extensão mudou), cria a tag v<versão> e publica a release (gh)
+	scripts/release.sh
 
 test-ext: ## Testes da extensão (vitest)
 	cd $(EXT) && pnpm test
