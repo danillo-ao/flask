@@ -260,7 +260,8 @@ impl InspectorService {
                     if i.tree.selected_id().is_none() {
                         (i.details, i.preview) = (None, None);
                     }
-                    (loaded, i.tree.selected_id().map(str::to_string))
+                    let reselect = i.tree.selected_id().map(|v| (v.to_string(), i.preview.is_some()));
+                    (loaded, reselect)
                 }
                 Err(e) => {
                     i.failure = Some(e);
@@ -276,8 +277,11 @@ impl InspectorService {
             let _ = self.gateway.dispose_group(id, &isolate_id, &group).await;
         }
         // A hot reload can change what the selected widget shows.
-        if fresh && let Some(value_id) = reselect {
+        if fresh && let Some((value_id, previewed)) = reselect {
             self.select(id, &value_id).await;
+            if previewed {
+                self.show_preview(id).await; // SPEC-0020 CA-04
+            }
         }
     }
 
@@ -298,7 +302,8 @@ impl InspectorService {
         }
     }
 
-    /// Selects a node: syncs the framework's selection, then fetches details, layout and preview (CA-05).
+    /// Selects a node: syncs the framework's selection, then fetches details and layout (SPEC-0009 CA-05).
+    /// The preview waits for `show_preview` (SPEC-0020 CA-01, CA-03).
     pub async fn select(&self, id: &SessionId, value_id: &str) {
         let (isolate_id, group) = {
             let mut insps = self.lock();
@@ -306,7 +311,7 @@ impl InspectorService {
             let Some((isolate_id, Some(group))) = i.target() else { return };
             let Some(event) = i.tree.select(value_id) else { return };
             self.bus.publish(event);
-            (i.details, i.preview) = (Some(Fetch::Loading), Some(Fetch::Loading));
+            (i.details, i.preview) = (Some(Fetch::Loading), None);
             (isolate_id, group)
         };
         let g = &self.gateway;
@@ -321,11 +326,24 @@ impl InspectorService {
             Err(e) => Fetch::Failed(e),
         };
         self.store(id, value_id, |i| i.details = Some(details));
-        let preview = match g.screenshot(id, &isolate_id, value_id).await {
+    }
+
+    /// The screenshot of the selected widget, only on the user's request (SPEC-0020 CA-02, CA-05):
+    /// it can trip a framework assertion in apps with stacked routes.
+    pub async fn show_preview(&self, id: &SessionId) {
+        let (isolate_id, value_id) = {
+            let mut insps = self.lock();
+            let Some(i) = insps.get_mut(id) else { return };
+            let Some((isolate_id, _)) = i.target() else { return };
+            let Some(value_id) = i.tree.selected_id().map(str::to_string) else { return };
+            i.preview = Some(Fetch::Loading);
+            (isolate_id, value_id)
+        };
+        let preview = match self.gateway.screenshot(id, &isolate_id, &value_id).await {
             Ok(p) => Fetch::Ready(p),
             Err(e) => Fetch::Failed(e),
         };
-        self.store(id, value_id, |i| i.preview = Some(preview));
+        self.store(id, &value_id, |i| i.preview = Some(preview));
     }
 
     /// Applies an answer only while `value_id` is still the selection.

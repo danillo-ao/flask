@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 pub const PROFILE_ONLY: &str = "O inspector só funciona em modo debug.";
 pub const LOADING: &str = "Lendo a árvore de widgets…";
+pub const SHOW_PREVIEW: &str = "Mostrar prévia";
+pub const PREVIEW_UNAVAILABLE: &str = "Prévia indisponível para este widget.";
 const NO_SELECTION: &str = "Selecione um widget na árvore ou ligue \"Selecionar widget no app\".";
 const SIDE_WIDTH: f32 = 320.0;
 const TREE_ROW: f32 = 24.0;
@@ -77,7 +79,7 @@ impl InspectorPanel {
             .show_inside(ui, |ui| details(ui, svc, id, selected, &view));
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::SIDEBAR).inner_margin(egui::Margin::same(16)))
-            .show_inside(ui, |ui| self.preview(ui, selected, &view));
+            .show_inside(ui, |ui| self.preview(ui, svc, id, selected, &view));
     }
 
     fn bar(&mut self, ui: &mut egui::Ui, svc: &Arc<InspectorService>, id: &SessionId, view: &InspectorView) {
@@ -221,7 +223,14 @@ impl InspectorPanel {
         }
     }
 
-    fn preview(&mut self, ui: &mut egui::Ui, selected: Option<&WidgetNode>, view: &InspectorView) {
+    fn preview(
+        &mut self,
+        ui: &mut egui::Ui,
+        svc: &Arc<InspectorService>,
+        id: &SessionId,
+        selected: Option<&WidgetNode>,
+        view: &InspectorView,
+    ) {
         let Some(node) = selected else {
             self.forget_preview(ui, None);
             theme::empty_state(ui, "Nenhum widget selecionado", NO_SELECTION);
@@ -244,9 +253,20 @@ impl InspectorPanel {
             }
             Some(Fetch::Failed(e)) => {
                 ui.ctx().animate_bool_with_time(fade_id, false, 0.14);
-                theme::empty_state(ui, "Sem prévia", e);
+                theme::empty_state(ui, PREVIEW_UNAVAILABLE, e);
             }
-            _ => {
+            // SPEC-0020: the screenshot only on request; it can trip a framework assertion in the app.
+            None => {
+                self.forget_preview(ui, None);
+                ui.ctx().animate_bool_with_time(fade_id, false, 0.14);
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() / 2.0 - 14.0).max(12.0));
+                    if theme::icon_button(ui, theme::Icon::Smartphone, SHOW_PREVIEW).clicked() {
+                        spawn(svc, id, |s, id| async move { s.show_preview(&id).await });
+                    }
+                });
+            }
+            Some(Fetch::Loading) => {
                 ui.ctx().animate_bool_with_time(fade_id, false, 0.14);
                 ui.centered_and_justified(|ui| ui.spinner());
             }
