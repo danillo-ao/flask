@@ -297,7 +297,7 @@ impl PerformancePanel {
                             theme::MUTED
                         }),
                         theme::mono(row.last_frame.to_string()),
-                        theme::mono(row.total.to_string()).color(egui::Color32::WHITE),
+                        theme::mono(row.total.to_string()).color(theme::HEADING),
                     ];
                     for (cell, width) in cells.into_iter().zip(w) {
                         ui.add_sized([width, ROW_HEIGHT], egui::Label::new(cell).truncate());
@@ -389,35 +389,33 @@ fn summary(ui: &mut egui::Ui, view: &PerformanceView) {
     let jank = if empty { "—".into() } else { s.jank_count.to_string() };
     let jank_note =
         if empty { String::new() } else { format!("de {} ({:.1}%)", s.count, s.jank_percent).replace('.', ",") };
-    let jank_color = if s.jank_count > 0 { theme::RED } else { egui::Color32::WHITE };
+    let jank_color = if s.jank_count > 0 { theme::RED } else { theme::HEADING };
     let cards: [(&str, String, String, egui::Color32); 4] = [
-        ("FPS médio", fps, String::new(), egui::Color32::WHITE),
+        ("FPS médio", fps, String::new(), theme::HEADING),
         ("Frames com jank", jank, jank_note, jank_color),
         (
             "Build (UI), média",
             ms(s.avg_build),
             if empty { String::new() } else { format!("p90 {}", format_ms(s.p90_build)) },
-            egui::Color32::WHITE,
+            theme::HEADING,
         ),
         (
             "Raster, média",
             ms(s.avg_raster),
             if empty { String::new() } else { format!("p90 {}", format_ms(s.p90_raster)) },
-            egui::Color32::WHITE,
+            theme::HEADING,
         ),
     ];
-    ui.columns(4, |cols| {
-        for (ui, (label, value, note, color)) in cols.iter_mut().zip(cards) {
-            theme::panel().inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(theme::small(label));
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(value).size(22.0).strong().color(color));
-                    ui.label(theme::muted(note));
-                });
-            });
-        }
+    // One panel cut into four readings by hairlines, not four floating cards.
+    let mut cards = cards.into_iter();
+    theme::seamed(ui, &[1.0; 4], false, |ui, _| {
+        let Some((label, value, note, color)) = cards.next() else { return };
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.label(theme::small(label));
+        ui.horizontal(|ui| {
+            ui.label(theme::reading(value).color(color));
+            ui.label(theme::muted(note));
+        });
     });
 }
 
@@ -426,7 +424,7 @@ fn chart_header(ui: &mut egui::Ui, scroll: &mut FrameScroll, view: &PerformanceV
         ui.label(theme::title("Tempo por frame"));
         ui.add_space(8.0);
         for (label, color) in
-            [("UI (build)", theme::BLUE), ("Raster", theme::PURPLE), ("Acima do orçamento", theme::RED)]
+            [("UI (build)", theme::CHART_BLUE), ("Raster", theme::CHART_RASTER), ("Acima do orçamento", theme::RED)]
         {
             ui.spacing_mut().item_spacing.x = 6.0;
             theme::swatch(ui, color);
@@ -531,7 +529,7 @@ fn chart(
         } else if hovered == Some(i) {
             bars.rect_filled(column, 0.0, theme::BORDER);
         }
-        for (k, (v, color)) in [(f.build, theme::BLUE), (f.raster, theme::PURPLE)].into_iter().enumerate() {
+        for (k, (v, color)) in [(f.build, theme::CHART_BLUE), (f.raster, theme::CHART_RASTER)].into_iter().enumerate() {
             let color = if v > budget { theme::RED } else { color };
             let bx = left + slot * 0.08 + k as f32 * bar_w;
             bars.rect_filled(egui::Rect::from_x_y_ranges(bx..=bx + bar_w, y(v as f32)..=plot.bottom()), 0.0, color);
@@ -543,7 +541,7 @@ fn chart(
     let by = y(budget as f32);
     painter.extend(egui::Shape::dashed_line(
         &[egui::pos2(plot.left(), by), egui::pos2(plot.right(), by)],
-        egui::Stroke::new(1.0_f32, theme::CHART_BLUE),
+        egui::Stroke::new(1.0_f32, theme::TEXT_SOFT),
         6.0,
         6.0,
     ));
@@ -552,7 +550,7 @@ fn chart(
         egui::Align2::RIGHT_BOTTOM,
         format_ms(budget),
         egui::FontId::monospace(10.0),
-        theme::CHART_BLUE,
+        theme::TEXT_SOFT,
     );
 
     if let Some(i) = hovered {
@@ -700,7 +698,7 @@ fn frame_figures(ui: &mut egui::Ui, f: &FrameTiming, rate: RefreshRate) {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(theme::small(label));
-                let color = if over { theme::RED } else { egui::Color32::WHITE };
+                let color = if over { theme::RED } else { theme::HEADING };
                 ui.label(egui::RichText::new(format_ms(v)).size(16.0).strong().color(color));
             });
         }
@@ -730,7 +728,7 @@ fn trace_list(ui: &mut egui::Ui, t: &TimelineTrace, origin: Micros) {
                         egui::Label::new(theme::mono(format!("+{}", format_ms(e.start - origin))).color(theme::MUTED)),
                     );
                     let name = egui::RichText::new(&e.name).size(12.0);
-                    ui.add(egui::Label::new(if long { name.color(egui::Color32::WHITE) } else { name }).truncate());
+                    ui.add(egui::Label::new(if long { name.color(theme::HEADING) } else { name }).truncate());
                     ui.label(theme::small(&e.category));
                 });
                 theme::row_line(ui, r.response.rect.with_max_x(ui.max_rect().right()));

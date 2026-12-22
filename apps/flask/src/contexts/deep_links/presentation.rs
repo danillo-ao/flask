@@ -69,7 +69,7 @@ impl DeepLinksPanel {
             Platform::Ios => view.ios.clone(),
         };
         let Some(report) = report else {
-            theme::empty_state(ui, "Escolha a variante e clique em Analisar.", "");
+            theme::empty_state_with(ui, Some(theme::Icon::Link), "Escolha a variante e clique em Analisar.", "");
             return;
         };
         if report.links.is_empty() {
@@ -174,7 +174,7 @@ impl DeepLinksPanel {
                 };
                 ui.painter().rect_filled(rect.shrink2(egui::vec2(4.0, 1.0)), 4.0, fill);
                 if r.has_focus() {
-                    let focus = egui::Stroke::new(1.5_f32, theme::BLUE);
+                    let focus = egui::Stroke::new(1.5_f32, theme::FOCUS);
                     ui.painter().rect_stroke(rect.shrink2(egui::vec2(4.0, 1.0)), 4.0, focus, egui::StrokeKind::Inside);
                 }
                 let (color, status) = status(report.worst(i));

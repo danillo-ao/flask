@@ -54,9 +54,9 @@ fn format_clock(ms: Millis) -> String {
 type Series = (&'static str, egui::Color32, fn(&MemorySample) -> Option<i64>);
 
 const SERIES: [Series; 4] = [
-    ("Heap", theme::BLUE, |s| Some(s.heap_usage)),
+    ("Heap", theme::CHART_BLUE, |s| Some(s.heap_usage)),
     ("Capacidade", theme::MUTED, |s| Some(s.heap_capacity)),
-    ("Externa", theme::CHART_BLUE, |s| Some(s.external_usage)),
+    ("Externa", theme::CHART_RASTER, |s| Some(s.external_usage)),
     ("RSS", theme::GREEN, |s| s.rss),
 ];
 
@@ -148,7 +148,7 @@ impl MemoryPanel {
             ui.label(theme::muted("heap, memória externa e RSS"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let heap = view.samples.last().map_or("—".to_string(), |s| format_mb(s.heap_usage));
-                ui.label(egui::RichText::new(heap).size(22.0).strong().color(egui::Color32::WHITE));
+                ui.label(theme::reading(heap));
             });
         });
     }
@@ -223,18 +223,20 @@ impl MemoryPanel {
                 let held = egui::pos2(head.x.max(track.right()), head.y);
                 pts.push(held);
             }
-            let mut mesh = egui::Mesh::default();
-            let fill = color.gamma_multiply(0.18);
-            for (i, p) in pts.iter().enumerate() {
-                mesh.colored_vertex(*p, fill);
-                mesh.colored_vertex(egui::pos2(p.x, plot.bottom()), fill);
-                if i > 0 {
-                    let b = (i * 2) as u32;
-                    mesh.add_triangle(b - 2, b - 1, b);
-                    mesh.add_triangle(b - 1, b, b + 1);
+            // Only the heap, the figure this chart is read for, gets an area; it fades toward the axis.
+            if label == SERIES[0].0 {
+                let mut mesh = egui::Mesh::default();
+                for (i, p) in pts.iter().enumerate() {
+                    mesh.colored_vertex(*p, color.gamma_multiply(0.22));
+                    mesh.colored_vertex(egui::pos2(p.x, plot.bottom()), color.gamma_multiply(0.03));
+                    if i > 0 {
+                        let b = (i * 2) as u32;
+                        mesh.add_triangle(b - 2, b - 1, b);
+                        mesh.add_triangle(b - 1, b, b + 1);
+                    }
                 }
+                series.add(mesh);
             }
-            series.add(mesh);
             series.add(egui::Shape::line(pts, egui::Stroke::new(2.0_f32, color)));
         }
         series.add(theme::edge_fade(plot.with_max_x(plot.left() + CHART_FADE), true));

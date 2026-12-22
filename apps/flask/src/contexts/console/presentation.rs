@@ -17,6 +17,8 @@ pub const NO_MATCH: &str = "Nenhuma entrada corresponde aos filtros.";
 pub const OBJECT_UNAVAILABLE: &str = "objeto não está mais disponível";
 const ROW_HEIGHT: f32 = 26.0;
 const ISOLATE_COLUMN: f32 = 96.0;
+/// Fits "[logging]" in SF Mono.
+const SOURCE_COLUMN: f32 = 72.0;
 /// How long "Copiado" replaces "Copiar" after a copy, in seconds.
 const COPIED_FEEDBACK: f64 = 1.5;
 
@@ -259,7 +261,7 @@ impl ConsolePanel {
                 ui.label(theme::small(status_line(&view)).color(theme::MUTED));
             });
         egui::TopBottomPanel::bottom("console_eval")
-            .frame(theme::bar(theme::SIDEBAR, egui::Margin::symmetric(16, 10)))
+            .frame(theme::bar(theme::WELL, egui::Margin::symmetric(16, 10)))
             .show_separator_line(true)
             .show_inside(ui, |ui| self.eval_box(ui, svc, id));
         let selected = view.entries.iter().find(|e| Some(e.sequence) == self.selected).cloned();
@@ -310,7 +312,7 @@ impl ConsolePanel {
                                 ui.spacing_mut().item_spacing.x = 12.0;
                                 ui.label(theme::mono(format_time(e.timestamp)).color(theme::MUTED));
                                 ui.add_sized(
-                                    [56.0, ROW_HEIGHT],
+                                    [SOURCE_COLUMN, ROW_HEIGHT],
                                     egui::Label::new(
                                         theme::mono(format!("[{}]", e.source.name())).color(source_color(e)),
                                     )
