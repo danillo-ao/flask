@@ -176,6 +176,8 @@ impl VmServiceClient {
         Ok(VmHandshake {
             protocol_version: format!("{}.{}", version["major"], version["minor"]),
             isolates: vm["isolates"].as_array().map_or_else(Vec::new, |a| a.iter().filter_map(isolate_ref).collect()),
+            operating_system: vm["operatingSystem"].as_str().map(str::to_string),
+            dart_version: vm["version"].as_str().map(str::to_string),
         })
     }
 }

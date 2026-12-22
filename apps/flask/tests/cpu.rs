@@ -50,7 +50,12 @@ async fn rig(profiler_on: bool, max: Duration) -> Rig {
     sessions.start();
     cpu.start();
     let id = SessionId("a".into());
-    bus.publish(BridgeEvent::SessionStarted { session_id: id.clone(), name: "a".into(), workspace_folder: None });
+    bus.publish(BridgeEvent::SessionStarted {
+        session_id: id.clone(),
+        name: "a".into(),
+        workspace_folder: None,
+        device_name: None,
+    });
     bus.publish(BridgeEvent::VmServiceUriReceived { session_id: id.clone(), uri: vm.uri.clone() });
     wait_until("connected", || async {
         sessions.current().sessions.first().is_some_and(|s| s.status == SessionStatus::Connected)

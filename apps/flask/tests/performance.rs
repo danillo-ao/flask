@@ -5,9 +5,10 @@ use flask::contexts::bridge::public::BridgeEvent;
 use flask::contexts::performance::application::ExportStatus;
 use flask::contexts::performance::application::{FrameTrace, PerformanceService};
 use flask::contexts::performance::domain::{Overlay, TracingOption};
-use flask::contexts::performance::infrastructure::{AtomicFile, VmPerformanceGateway};
+use flask::contexts::performance::infrastructure::VmPerformanceGateway;
 use flask::contexts::session::application::{SessionService, SessionStatus, VmChannels};
 use flask::contexts::session::infrastructure::VmServiceGatewayImpl;
+use flask::shared_kernel::AtomicFile;
 use flask::shared_kernel::{EventBus, SessionId};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -34,7 +35,9 @@ async fn rig(fps: Option<f64>, debug_paint: bool) -> Rig {
         }
         "setVMTimelineFlags" => Some(Ok(json!({"type": "Success"}))),
         "getVMTimeline" => Some(Ok(json!({"type": "Timeline", "traceEvents": [
-            {"ph": "X", "name": "Build", "cat": "Dart", "tid": 1, "ts": p["timeOriginMicros"], "dur": 1500}]}))),
+            {"ph": "X", "name": "Build", "cat": "Dart", "tid": 1, "ts": p["timeOriginMicros"], "dur": 1500},
+            {"ph": "X", "name": "BUILD", "cat": "Dart", "tid": 1, "ts": p["timeOriginMicros"].as_i64().unwrap_or(0) + 2_000, "dur": 5_000},
+            {"ph": "X", "name": "HomeScreen", "cat": "Dart", "tid": 1, "ts": p["timeOriginMicros"].as_i64().unwrap_or(0) + 2_000, "dur": 4_000}]}))),
         "ext.flutter.debugPaint" if !debug_paint => Some(Err((-32601, "Method not found".into()))),
         m if m.starts_with("ext.flutter.") => {
             Some(Ok(json!({"type": "_extensionType", "method": m, "enabled": p.get("enabled").cloned().unwrap_or(json!("false"))})))
@@ -48,7 +51,12 @@ async fn rig(fps: Option<f64>, debug_paint: bool) -> Rig {
     sessions.start();
     perf.start();
     let id = SessionId("a".into());
-    bus.publish(BridgeEvent::SessionStarted { session_id: id.clone(), name: "a".into(), workspace_folder: None });
+    bus.publish(BridgeEvent::SessionStarted {
+        session_id: id.clone(),
+        name: "a".into(),
+        workspace_folder: None,
+        device_name: None,
+    });
     bus.publish(BridgeEvent::VmServiceUriReceived { session_id: id.clone(), uri: vm.uri.clone() });
     wait_until("connected", || async {
         sessions.current().sessions.first().is_some_and(|s| s.status == SessionStatus::Connected)
@@ -175,6 +183,7 @@ async fn spec_0007_ca_07_sample_app_jank_screen_shows_a_jank_frame_within_1_s() 
         session_id: id.clone(),
         name: "sample_app".into(),
         workspace_folder: None,
+        device_name: None,
     });
     bus.publish(BridgeEvent::VmServiceUriReceived { session_id: id.clone(), uri });
     wait_until("connected", || async {
@@ -301,6 +310,7 @@ async fn spec_0010_ca_07_sample_app_counter_shows_rebuilds_in_the_last_frame() {
         session_id: id.clone(),
         name: "sample_app".into(),
         workspace_folder: None,
+        device_name: None,
     });
     bus.publish(BridgeEvent::VmServiceUriReceived { session_id: id.clone(), uri });
     wait_until("connected", || async {
@@ -335,4 +345,55 @@ async fn spec_0010_ca_03_locations_sent_before_the_switch_answers_are_kept() {
     r.vm.push_event("Extension", rebuilt_event(json!([1, 3]), json!({"file:///p/lib/a.dart": [1, 10, 4]})));
     wait_until("recorded", || async { !r.perf.view(&r.id).rebuilds.is_empty() }).await;
     assert_eq!(r.perf.view(&r.id).rebuilds[0].location.as_ref().map(|l| l.location.line), Some(10));
+}
+
+fn frame_with(number: i64, elapsed: i64) -> Value {
+    json!({"kind": "Extension", "extensionKind": "Flutter.Frame", "extensionData": {
+        "number": number, "startTime": 1_000_000 + number * 100_000, "elapsed": elapsed,
+        "build": elapsed / 2, "raster": 3_000, "vsyncOverhead": 100}})
+}
+
+#[tokio::test]
+async fn spec_0031_ca_04_with_build_tracing_each_ranked_frame_gets_its_costliest_build_once() {
+    let r = rig(Some(60.0), true).await;
+    r.perf.set_tracing(&r.id, TracingOption::WidgetBuilds, true).await;
+    wait_until("tracing", || async { r.perf.view(&r.id).tracing.widget_builds == Some(true) }).await;
+    for n in 1..=3 {
+        r.vm.push_event("Extension", frame_with(n, n * 10_000));
+    }
+    wait_until("builds", || async {
+        let v = r.perf.view(&r.id);
+        v.slowest.len() == 3 && v.slowest.iter().all(|(_, b)| b.as_ref().is_some_and(|b| b.widget == "HomeScreen"))
+    })
+    .await;
+    assert_eq!(r.perf.view(&r.id).slowest.iter().map(|(f, _)| f.number).collect::<Vec<_>>(), [3, 2, 1]);
+    r.vm.push_event("Extension", frame_with(4, 1_000));
+    wait_until("four", || async { r.perf.view(&r.id).frames.len() == 4 }).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(r.vm.calls_of("getVMTimeline").len(), 4, "one fetch per ranked frame");
+}
+
+#[tokio::test]
+async fn spec_0031_ca_05_without_build_tracing_no_timeline_is_fetched() {
+    let r = rig(Some(60.0), true).await;
+    for n in 1..=3 {
+        r.vm.push_event("Extension", frame_with(n, n * 10_000));
+    }
+    wait_until("ranked", || async { r.perf.view(&r.id).slowest.len() == 3 }).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(r.perf.view(&r.id).slowest.iter().all(|(_, b)| b.is_none()));
+    assert!(r.vm.calls_of("getVMTimeline").is_empty());
+}
+
+#[tokio::test]
+async fn spec_0031_ca_06_and_07_a_ranked_frame_opens_like_its_bar_and_clear_empties_the_ranking() {
+    let r = rig(Some(60.0), true).await;
+    r.vm.push_event("Extension", frame_with(1, 40_000));
+    r.vm.push_event("Extension", frame_with(2, 10_000));
+    wait_until("ranked", || async { r.perf.view(&r.id).slowest.len() == 2 }).await;
+    let worst = r.perf.view(&r.id).slowest[0].0.number;
+    r.perf.select_frame(&r.id, worst).await;
+    assert!(matches!(r.perf.view(&r.id).selected, Some((1, FrameTrace::Ready(_)))));
+    r.perf.clear(&r.id);
+    assert!(r.perf.view(&r.id).slowest.is_empty());
 }

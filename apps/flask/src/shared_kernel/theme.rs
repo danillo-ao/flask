@@ -145,7 +145,12 @@ pub fn title(text: impl Into<String>) -> RichText {
 
 /// Toggle tag used for filters; returns true when clicked.
 pub fn chip(ui: &mut egui::Ui, label: impl Into<String>, on: bool) -> bool {
-    let (fill, color) = if on { (ACCENT, Color32::WHITE) } else { (BORDER, TAG_TEXT) };
+    chip_tinted(ui, label, on, TAG_TEXT)
+}
+
+/// [`chip`] whose label takes `color` while off (warning and error filters).
+pub fn chip_tinted(ui: &mut egui::Ui, label: impl Into<String>, on: bool, color: Color32) -> bool {
+    let (fill, color) = if on { (ACCENT, Color32::WHITE) } else { (BORDER, color) };
     let b = egui::Button::new(RichText::new(label).size(11.0).color(color))
         .fill(fill)
         .stroke(Stroke::NONE)

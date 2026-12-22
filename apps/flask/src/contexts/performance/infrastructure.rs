@@ -1,5 +1,5 @@
 //! Adaptadores de performance sobre o VM Service (SPEC-0007 e SPEC-0010 seção 7) e o arquivo de exportação.
-use super::application::{ExportFile, FlutterEvent, PerformanceGateway, Toggle};
+use super::application::{FlutterEvent, PerformanceGateway, Toggle};
 use super::domain::{
     FrameTiming, Micros, Overlay, RebuildLocation, RebuiltWidgets, TimelineTrace, TraceEvent, TracingOption,
 };
@@ -8,8 +8,6 @@ use crate::shared_kernel::{SessionId, SourceLocation};
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use std::io::Write;
-use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
 
@@ -238,32 +236,6 @@ impl PerformanceGateway for VmPerformanceGateway {
     }
 }
 
-/// Writes the whole file or nothing: a sibling temporary file renamed over the target (SPEC-0010 CA-09).
-pub struct AtomicFile;
-
-impl ExportFile for AtomicFile {
-    fn write(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
-        write_atomically(path, |f| f.write_all(bytes)).map_err(|e| e.to_string())
-    }
-}
-
-pub fn write_atomically(
-    path: &Path,
-    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    let name = path.file_name().ok_or_else(|| std::io::Error::other("caminho sem nome de arquivo"))?;
-    let tmp = path.with_file_name(format!(".{}.flask-tmp", name.to_string_lossy()));
-    let result = std::fs::File::create(&tmp).and_then(|mut f| {
-        write(&mut f)?;
-        f.sync_all()
-    });
-    let result = result.and_then(|()| std::fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,33 +288,5 @@ mod tests {
         }));
         assert_eq!(r.counts, [(7, 2)]); // a negative count is dropped
         assert_eq!(r.new_locations[0].widget_name.as_deref(), Some("Counter"));
-    }
-
-    fn temp_dir(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("flask-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    #[test]
-    fn spec_0010_ca_09_failure_mid_write_keeps_the_previous_file() {
-        let dir = temp_dir("export-fail");
-        let target = dir.join("trace.json");
-        std::fs::write(&target, "old").unwrap();
-        let r = write_atomically(&target, |f| {
-            f.write_all(b"{\"traceEvents\": [")?;
-            Err(std::io::Error::other("disk full"))
-        });
-        assert!(r.is_err());
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "temporary file left behind");
-        // A new target that fails is never created.
-        let fresh = dir.join("new.json");
-        assert!(write_atomically(&fresh, |_| Err(std::io::Error::other("x"))).is_err());
-        assert!(!fresh.exists());
-        AtomicFile.write(&fresh, b"ok").unwrap();
-        assert_eq!(std::fs::read_to_string(&fresh).unwrap(), "ok");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { BridgeService } from '../src/application/bridgeService';
 import type { IdePort, TransportHandlers, TransportFactory } from '../src/application/ports';
 import { wsTransport } from '../src/infrastructure/wsTransport';
+import { deviceNameOf } from '../src/domain/sessions';
 
 class FakeTimers {
   now = 0;
@@ -41,12 +42,13 @@ class FakeTransport {
   receive(o: object) { this.h.onMessage(JSON.stringify(o)); }
 }
 
-function setup(opts: { file?: () => string | undefined; alive?: boolean; files?: Record<string, string>; existing?: Set<string> } = {}) {
+function setup(opts: { file?: () => string | undefined; alive?: boolean; files?: Record<string, string>; existing?: Set<string>; launch?: Record<string, object[]> } = {}) {
   const timers = new FakeTimers();
   const transports: FakeTransport[] = [];
   const statuses: boolean[] = [];
   const logs: string[] = [];
   const opened: any[] = [];
+  const started: any[] = [];
   const state = { file: opts.file ?? (() => JSON.stringify({ protocolVersion: 1, port: 5000, token: 'SECRET', pid: 1 })), alive: opts.alive ?? true };
   const ide: IdePort = {
     readText: async (u) => opts.files?.[u],
@@ -55,6 +57,8 @@ function setup(opts: { file?: () => string | undefined; alive?: boolean; files?:
       opened.push([u, l, c]);
       return true;
     },
+    launchConfigurations: async (f) => (opts.launch?.[f] ?? []) as any,
+    startDebugging: async (f, c) => (started.push([f, c]), true),
   };
   const transport: TransportFactory = (port, h) => {
     const t = new FakeTransport(port, h);
@@ -66,7 +70,7 @@ function setup(opts: { file?: () => string | undefined; alive?: boolean; files?:
     transport,
     timers,
     ide,
-    ideInfo: { name: 'Visual Studio Code', version: '1.90.0', workspaceFolders: () => ['file:///ws'] },
+    ideInfo: { name: 'Visual Studio Code', version: '1.90.0', extensionVersion: '0.2.0', workspaceFolders: () => ['file:///ws'] },
     status: { setConnected: (c) => statuses.push(c) },
     logger: { log: (m) => logs.push(m) },
   });
@@ -78,7 +82,7 @@ function setup(opts: { file?: () => string | undefined; alive?: boolean; files?:
     t.receive({ jsonrpc: '2.0', id: t.sent[0].id, result: { flaskVersion: '1' } });
     return t;
   };
-  return { svc, timers, transports, statuses, logs, opened, state, connect };
+  return { svc, timers, transports, statuses, logs, opened, started, state, connect };
 }
 
 describe('bridge', () => {
@@ -185,6 +189,90 @@ describe('bridge', () => {
     expect(s.transports).toHaveLength(2);
   });
 
+  test('SPEC-0023 CA-01: hello leva extensionVersion e bridge.ping ecoa sentAt', async () => {
+    const s = setup();
+    const t = await s.connect();
+    expect(t.sent[0].params.extensionVersion).toBe('0.2.0');
+    t.receive({ jsonrpc: '2.0', id: 5, method: 'bridge.ping', params: { sentAt: 123456 } });
+    await flush();
+    expect(t.sent.at(-1)).toEqual({ jsonrpc: '2.0', id: 5, result: { sentAt: 123456 } });
+  });
+
+  test('SPEC-0023 CA-07: fechada com 4000 nao reconecta por backoff; bridge.json novo reconecta', async () => {
+    const s = setup();
+    const t = await s.connect();
+    t.h.onClose(4000);
+    expect(s.statuses.at(-1)).toBe(false);
+    await s.timers.advance(120000);
+    expect(s.transports).toHaveLength(1);
+    s.svc.onDiscoveryChanged();
+    await s.timers.advance(300);
+    expect(s.transports).toHaveLength(2);
+  });
+
+  test('SPEC-0023 CA-07: outro codigo de fechamento segue o backoff', async () => {
+    const s = setup();
+    const t = await s.connect();
+    t.h.onClose(1000);
+    await s.timers.advance(1000);
+    expect(s.transports).toHaveLength(2);
+  });
+
+  test('SPEC-0024 CA-04: usa a primeira configuracao dart/launch do launch.json', async () => {
+    const launch = { 'file:///ws': [{ type: 'node', request: 'launch', name: 'x' }, { type: 'dart', request: 'attach', name: 'y' }, { type: 'dart', request: 'launch', name: 'app' }] };
+    const s = setup({ launch });
+    const t = await s.connect();
+    t.receive({ jsonrpc: '2.0', id: 3, method: 'ide.startDebugging', params: { workspaceFolder: 'file:///ws' } });
+    await flush();
+    expect(s.started).toEqual([['file:///ws', 'app']]);
+    expect(t.sent.at(-1)).toEqual({ jsonrpc: '2.0', id: 3, result: { started: true } });
+  });
+
+  test('SPEC-0024 CA-05: sem launch.json usa a configuracao padrao', async () => {
+    const s = setup();
+    const t = await s.connect();
+    t.receive({ jsonrpc: '2.0', id: 3, method: 'ide.startDebugging', params: { workspaceFolder: 'file:///ws' } });
+    await flush();
+    expect(s.started).toEqual([['file:///ws', { type: 'dart', request: 'launch', name: 'Flutter' }]]);
+  });
+
+  test('SPEC-0024 CA-07: pasta de outra janela responde -32020', async () => {
+    const s = setup();
+    const t = await s.connect();
+    t.receive({ jsonrpc: '2.0', id: 3, method: 'ide.startDebugging', params: { workspaceFolder: 'file:///other' } });
+    await flush();
+    expect(t.sent.at(-1).error.code).toBe(-32020);
+    expect(s.started).toEqual([]);
+  });
+
+  test('SPEC-0026 CA-02: sem configuration.deviceName o campo nao e enviado', async () => {
+    expect(deviceNameOf({ type: 'dart' })).toBeUndefined();
+    expect(deviceNameOf({ deviceName: '  ' })).toBeUndefined();
+    expect(deviceNameOf({ deviceName: 'Pixel 8' })).toBe('Pixel 8');
+    const s = setup();
+    const t = await s.connect();
+    s.svc.onSessionStarted({ sessionId: 'a', name: 'app', deviceName: deviceNameOf({}) });
+    expect(t.sent.at(-1)).toEqual({ jsonrpc: '2.0', method: 'session.started', params: { sessionId: 'a', name: 'app' } });
+    s.svc.onSessionStarted({ sessionId: 'b', name: 'app', deviceName: 'Pixel 8' });
+    expect(t.sent.at(-1).params.deviceName).toBe('Pixel 8');
+  });
+
+  test('SPEC-0026 CA-07: ide.listSessions apos reconexao traz deviceName', async () => {
+    const s = setup();
+    s.svc.onSessionStarted({ sessionId: 'a', name: 'app', deviceName: 'Pixel 8' });
+    s.svc.onSessionStarted({ sessionId: 'b', name: 'web' });
+    const t = await s.connect();
+    t.h.onClose(1006);
+    await s.timers.advance(1000);
+    const t2 = s.transports.at(-1)!;
+    t2.h.onOpen();
+    t2.receive({ jsonrpc: '2.0', id: t2.sent[0].id, result: { flaskVersion: '1' } });
+    t2.receive({ jsonrpc: '2.0', id: 9, method: 'ide.listSessions' });
+    await flush();
+    expect(t2.sent.at(-1).result.sessions).toEqual([{ sessionId: 'a', name: 'app', deviceName: 'Pixel 8' }, { sessionId: 'b', name: 'web' }]);
+    expect(t).not.toBe(t2);
+  });
+
   test('SPEC-0001 CA-12: clique em desconectado reconecta na hora', async () => {
     const s = setup({ alive: false });
     s.svc.start();
@@ -237,7 +325,7 @@ describe('bridge', () => {
       discovery: { readFile: async () => JSON.stringify({ protocolVersion: 1, port, token: 't', pid: 1 }), isPidAlive: () => true },
       transport: wsTransport,
       timers: { setTimeout, clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout) },
-      ide: { readText: async () => undefined, open: async () => true },
+      ide: { readText: async () => undefined, open: async () => true, launchConfigurations: async () => [], startDebugging: async () => false },
       ideInfo: { name: 'vscode', version: '1', workspaceFolders: () => [] },
       status: { setConnected: () => {} },
       logger: { log: () => {} },

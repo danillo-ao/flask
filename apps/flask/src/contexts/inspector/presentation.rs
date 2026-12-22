@@ -90,6 +90,22 @@ impl InspectorPanel {
             }
         });
         ui.add_space(12.0);
+        // SPEC-0033: same switches as the performance screen; Performance applies them.
+        ui.allocate_ui(egui::vec2(150.0, theme::ROW_HEIGHT), |ui| {
+            ui.add_enabled_ui(view.debug_paint.is_some(), |ui| {
+                let on = view.debug_paint == Some(true);
+                if theme::switch(ui, on, "Mostrar bordas") {
+                    svc.set_debug_paint(id, !on);
+                }
+            });
+        });
+        ui.add_space(12.0);
+        ui.allocate_ui(egui::vec2(150.0, theme::ROW_HEIGHT), |ui| {
+            if theme::switch(ui, view.rebuild_counting, "Contar rebuilds") {
+                svc.set_rebuild_counting(id, !view.rebuild_counting);
+            }
+        });
+        ui.add_space(12.0);
         ui.allocate_ui(egui::vec2(160.0, theme::ROW_HEIGHT), |ui| {
             if theme::switch(ui, view.summary_only, "Só meus widgets") {
                 let on = !view.summary_only;
@@ -123,6 +139,14 @@ impl InspectorPanel {
                 ui.horizontal(|ui| {
                     theme::tag(ui, "Árvore de widgets", theme::TAG_TEXT);
                     ui.label(theme::small(format!("{} widgets", root.count())));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let parents = root.parent_ids();
+                        let all_open = parents.iter().all(|p| !self.collapsed.contains(p));
+                        let label = if all_open { "Recolher tudo" } else { "Expandir tudo" };
+                        if ui.add(egui::Button::new(theme::small(label)).frame(false)).clicked() {
+                            self.collapsed = if all_open { parents } else { HashSet::new() };
+                        }
+                    });
                 });
             });
         // CA-12: the filter works on the loaded tree only, ignoring collapsed nodes.
@@ -342,6 +366,10 @@ fn details(
             theme::tag(ui, location_label(loc), theme::TAG_TEXT);
         }
     });
+    if let Some(line) = rebuild_line(node, view) {
+        let color = if view.rebuild_counting { theme::TEXT_SOFT } else { theme::MUTED };
+        ui.label(theme::small(line).color(color));
+    }
     if let Some(loc) = &node.creation_location {
         egui::TopBottomPanel::bottom("inspector_open")
             .frame(egui::Frame::new().inner_margin(egui::Margin { top: 10, ..Default::default() }))
@@ -366,6 +394,15 @@ fn details(
             ui.spinner();
         }
     });
+}
+
+/// SPEC-0033 line of the details; none for a widget without creation location.
+pub fn rebuild_line(node: &WidgetNode, view: &InspectorView) -> Option<String> {
+    node.creation_location.as_ref()?;
+    Some(match (view.rebuild_counting, view.rebuild_count) {
+        (true, n) => format!("rebuilds · {} desde que a contagem foi zerada", n.unwrap_or(0)),
+        (false, _) => "ligue Contar rebuilds".into(),
+    })
 }
 
 fn details_body(ui: &mut egui::Ui, d: &WidgetDetails) {
@@ -426,5 +463,48 @@ mod tests {
         );
         let loc = SourceLocation { uri: "file:///p/lib/main.dart".into(), line: 12, column: Some(5) };
         assert_eq!(location_label(&loc), "main.dart:12");
+    }
+
+    fn node(location: bool) -> WidgetNode {
+        WidgetNode {
+            value_id: "a".into(),
+            widget_runtime_type: "ProdutoCard".into(),
+            description: "ProdutoCard".into(),
+            creation_location: location.then(|| SourceLocation {
+                uri: "file:///p/lib/produto_card.dart".into(),
+                line: 42,
+                column: Some(12),
+            }),
+            created_by_local_project: true,
+            has_children: false,
+            children: vec![],
+        }
+    }
+
+    #[test]
+    fn spec_0033_ca_04_and_06_rebuild_line_follows_the_counting() {
+        let on = InspectorView { rebuild_counting: true, rebuild_count: Some(24), ..Default::default() };
+        assert_eq!(rebuild_line(&node(true), &on).as_deref(), Some("rebuilds · 24 desde que a contagem foi zerada"));
+        let off = InspectorView { rebuild_count: Some(24), ..Default::default() };
+        assert_eq!(rebuild_line(&node(true), &off).as_deref(), Some("ligue Contar rebuilds"));
+        assert_eq!(rebuild_line(&node(false), &on), None);
+    }
+
+    #[test]
+    fn spec_0033_ca_03_expand_all_opens_every_loaded_parent() {
+        let mut root = node(false);
+        let mut child = node(false);
+        child.value_id = "b".into();
+        child.children = vec![WidgetNode { value_id: "c".into(), ..node(false) }];
+        root.children = vec![child];
+        assert_eq!(root.parent_ids(), ["a".to_string(), "b".to_string()].into());
+        let t = std::time::Instant::now();
+        let big = (0..5_000).fold(node(false), |c, i| WidgetNode {
+            value_id: format!("n{i}"),
+            children: vec![c],
+            ..node(false)
+        });
+        assert_eq!(big.parent_ids().len(), 5_000);
+        assert!(t.elapsed() < std::time::Duration::from_millis(100));
     }
 }

@@ -1,7 +1,7 @@
 //! SPEC-0001: bridge com a extensão do VS Code, com transporte WebSocket real.
 mod support;
 
-use flask::contexts::bridge::application::{BRIDGE_PROTOCOL_VERSION, BridgeService, BridgeVersionIssue};
+use flask::contexts::bridge::application::{BRIDGE_PROTOCOL_VERSION, BridgeService, BridgeTiming, BridgeVersionIssue};
 use flask::contexts::bridge::infrastructure::{FileDiscoveryStore, SecureTokenGenerator, WebSocketBridgeTransport};
 use flask::contexts::bridge::public::BridgeEvent;
 use flask::shared_kernel::{EventBus, SessionId, SourceLocation};
@@ -27,11 +27,18 @@ struct Rig {
 }
 
 fn temp_dir() -> PathBuf {
+    // The clock alone collides: macOS gives microsecond resolution and tests run in parallel.
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    std::env::temp_dir().join(format!("flask-bridge-test-{}-{n}", std::process::id()))
+    std::env::temp_dir().join(format!("flask-bridge-test-{}-{n}-{seq}", std::process::id()))
 }
 
 async fn rig() -> Rig {
+    rig_with(BridgeTiming::default()).await
+}
+
+async fn rig_with(timing: BridgeTiming) -> Rig {
     let (bus, dir) = (EventBus::default(), temp_dir());
     let events = Arc::new(Mutex::new(vec![]));
     let (mut sub, sink) = (bus.subscribe(), events.clone());
@@ -48,6 +55,7 @@ async fn rig() -> Rig {
         Arc::new(SecureTokenGenerator),
         bus.clone(),
         "test",
+        timing,
     );
     svc.start().await.unwrap();
     Rig { bus, svc, dir, events }
@@ -261,4 +269,169 @@ async fn spec_0001_malformed_json_and_batches_close_the_connection() {
         ws.send(Message::text(bad)).await.unwrap();
         assert!(is_closed(&mut ws, Duration::from_secs(2)).await, "{bad}");
     }
+}
+
+// --- SPEC-0023: saúde dos vínculos ---
+
+fn fast() -> BridgeTiming {
+    BridgeTiming {
+        heartbeat_every: Duration::from_millis(150),
+        silence_limit: Duration::from_millis(450),
+        ping_timeout: Duration::from_millis(150),
+    }
+}
+
+/// Next `bridge.ping` from Flask, skipping anything else.
+async fn next_ping(ws: &mut Ws) -> Value {
+    loop {
+        let m = recv(ws).await;
+        if m["method"] == "bridge.ping" {
+            return m;
+        }
+    }
+}
+
+async fn pong(ws: &mut Ws, ping: &Value) {
+    send(ws, json!({"jsonrpc": "2.0", "id": ping["id"], "result": {"sentAt": ping["params"]["sentAt"]}})).await;
+}
+
+#[tokio::test]
+async fn spec_0023_ca_01_flask_pings_and_the_pong_updates_latency_and_last_signal() {
+    let r = rig_with(fast()).await;
+    let mut ws = r.authed(json!([])).await;
+    assert!(r.svc.current().links[0].latency_ms.is_none());
+    let ping = next_ping(&mut ws).await;
+    assert!(ping["params"]["sentAt"].is_i64());
+    pong(&mut ws, &ping).await;
+    wait_until("heartbeat", || async { r.svc.current().links[0].last_heartbeat_age.is_some() }).await;
+    assert!(r.svc.current().links[0].latency_ms.is_some());
+    assert!(r.events().iter().any(|e| matches!(e, BridgeEvent::LinkHeartbeatReceived { .. })));
+}
+
+#[tokio::test]
+async fn spec_0023_ca_02_and_03_silent_link_turns_unresponsive_keeps_sessions_and_recovers_on_pong() {
+    let r = rig_with(fast()).await;
+    let mut ws = r.authed(json!([s("a")])).await;
+    wait_until("session", || async { r.svc.current().links[0].session_ids.len() == 1 }).await;
+    wait_until("unresponsive", || async { !r.svc.current().links[0].responsive }).await;
+    assert!(r.events().iter().any(|e| matches!(e, BridgeEvent::LinkUnresponsive { .. })));
+    assert!(!r.events().iter().any(|e| matches!(e, BridgeEvent::SessionEnded { .. })));
+    assert_eq!(r.svc.current().links[0].session_ids.len(), 1);
+    // Pings queued while silent are already lost; answer until a fresh one lands.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !r.svc.current().links[0].responsive {
+            let ping = next_ping(&mut ws).await;
+            pong(&mut ws, &ping).await;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("connected again");
+}
+
+#[tokio::test]
+async fn spec_0023_ca_05_test_connection_pings_every_link_now() {
+    let r = rig().await; // 5 s timer: any ping within the test came from the button
+    let mut a = r.authed(json!([])).await;
+    let mut b = r.authed(json!([])).await;
+    r.svc.test_connection();
+    for ws in [&mut a, &mut b] {
+        let ping = tokio::time::timeout(Duration::from_secs(1), next_ping(ws)).await.expect("ping now");
+        pong(ws, &ping).await;
+    }
+    wait_until("both measured", || async { r.svc.current().links.iter().all(|l| l.latency_ms.is_some()) }).await;
+}
+
+#[tokio::test]
+async fn spec_0023_ca_06_disconnect_closes_with_4000_and_closes_the_link() {
+    let r = rig().await;
+    let mut ws = r.authed(json!([s("a")])).await;
+    wait_until("session", || async { r.svc.current().links.first().is_some_and(|l| l.session_ids.len() == 1) }).await;
+    let id = r.svc.current().links[0].link_id.clone();
+    r.svc.disconnect(&id).await;
+    let code = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Close(Some(f)))) => return u16::from(f.code),
+                Some(Ok(_)) => {}
+                other => panic!("expected close frame, got {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(code, 4000);
+    assert!(!r.svc.current().connected());
+    assert!(r.events().iter().any(|e| matches!(e, BridgeEvent::LinkLost { .. })));
+    assert_eq!(r.svc.current().recent_sessions.len(), 1);
+}
+
+/// This machine's non-loopback address, found without sending any packet.
+fn lan_ip() -> Option<std::net::IpAddr> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("192.0.2.1:9").ok()?; // TEST-NET-1: routing lookup only, UDP connect sends nothing
+    sock.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+}
+
+#[tokio::test]
+async fn spec_0023_ca_08_restart_rewrites_port_and_token_0600_on_loopback_only() {
+    let r = rig().await;
+    let before = r.info();
+    r.svc.restart().await.unwrap();
+    let after = r.info();
+    assert_ne!(before["port"], after["port"]);
+    assert_ne!(before["token"], after["token"]);
+    let path = r.dir.join("bridge.json");
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    let port = u16::try_from(after["port"].as_u64().unwrap()).unwrap();
+    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_ok());
+    if let Some(ip) = lan_ip() {
+        assert!(TcpStream::connect((ip, port)).await.is_err(), "must not listen on {ip}");
+    }
+    assert!(r.events().iter().any(|e| matches!(e, BridgeEvent::BridgeRestarted)));
+}
+
+#[tokio::test]
+async fn spec_0023_ca_09_hello_without_extension_version_still_connects() {
+    let r = rig().await;
+    let _ws = r.authed(json!([])).await; // `hello()` sends no extensionVersion
+    wait_until("linked", || async { r.svc.current().links.len() == 1 }).await;
+    assert_eq!(r.svc.current().links[0].extension_version, None);
+}
+
+#[tokio::test]
+async fn spec_0023_ca_11_session_comes_back_after_restart_with_the_same_uri() {
+    let r = rig().await;
+    let session = json!([{"sessionId": "a", "name": "a", "vmServiceUri": "ws://127.0.0.1:9/z=/ws"}]);
+    let _old = r.authed(session.clone()).await;
+    wait_until("uri", || async { r.events().iter().any(|e| matches!(e, BridgeEvent::VmServiceUriReceived { .. })) })
+        .await;
+    r.svc.restart().await.unwrap();
+    wait_until("ended", || async { r.events().iter().any(|e| matches!(e, BridgeEvent::SessionEnded { .. })) }).await;
+    let _new = r.authed(session).await; // the extension reconnects through the rewritten file
+    wait_until("back", || async {
+        r.events()
+            .iter()
+            .filter(|e| {
+                matches!(e, BridgeEvent::VmServiceUriReceived { session_id, uri }
+                if session_id.0 == "a" && uri == "ws://127.0.0.1:9/z=/ws")
+            })
+            .count()
+            == 2
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn spec_0026_ca_01_session_started_carries_the_device_name() {
+    let r = rig().await;
+    let mut ws = r.authed(json!([])).await;
+    let params = json!({"sessionId": "a", "name": "a", "deviceName": "Pixel 8"});
+    send(&mut ws, json!({"jsonrpc": "2.0", "method": "session.started", "params": params})).await;
+    wait_until("device", || async {
+        r.events()
+            .iter()
+            .any(|e| matches!(e, BridgeEvent::SessionStarted { device_name: Some(d), .. } if d == "Pixel 8"))
+    })
+    .await;
 }

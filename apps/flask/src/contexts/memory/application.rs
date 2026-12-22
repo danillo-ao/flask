@@ -1,7 +1,11 @@
 //! Casos de uso do monitor de memória (SPEC-0006).
-use super::domain::{AllocationSnapshot, ClassStats, GcEvent, GcSpace, MemorySample, MemoryTimeline, SnapshotStore};
+use super::domain::{
+    AllocationSnapshot, ClassStats, GcEvent, GcSpace, MemorySample, MemoryTimeline, RetainingPath, RetentionState,
+    SnapshotStore,
+};
+use crate::contexts::bridge::public::BridgeEvent;
 use crate::contexts::session::public::SessionEvent;
-use crate::shared_kernel::{EventBus, IsolateRef, SessionId, as_event, now_ms};
+use crate::shared_kernel::{EventBus, IsolateRef, SessionId, SourceLocation, as_event, now_ms};
 use async_trait::async_trait;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -26,6 +30,16 @@ pub trait MemoryGateway: Send + Sync {
     /// `getProcessMemoryUsage`: the RSS in bytes.
     async fn rss(&self, id: &SessionId) -> Result<i64, String>;
     async fn allocation_profile(&self, id: &SessionId, isolate_id: &str, gc: bool) -> Result<Vec<ClassStats>, String>;
+    /// `getInstances` with limit 1: the id of a live instance, `None` when there is none (SPEC-0032).
+    async fn sample_instance(&self, id: &SessionId, isolate_id: &str, class_id: &str)
+    -> Result<Option<String>, String>;
+    async fn retaining_path(&self, id: &SessionId, isolate_id: &str, target_id: &str) -> Result<RetainingPath, String>;
+    async fn class_location(
+        &self,
+        id: &SessionId,
+        isolate_id: &str,
+        class_id: &str,
+    ) -> Result<Option<SourceLocation>, String>;
     /// Listens to the `GC` stream; the receiver ends when the connection does.
     async fn watch_gc(&self, id: &SessionId) -> Result<mpsc::UnboundedReceiver<GcEvent>, String>;
 }
@@ -238,6 +252,41 @@ impl MemoryService {
             Err(e) => Some(e),
         };
         m.end(failure);
+    }
+
+    /// "Ver retenção" (SPEC-0032): a live instance of `class_id` and its retaining path, kept in
+    /// profile `snapshot`.
+    pub async fn show_retention(&self, id: &SessionId, snapshot: u32, class_id: &str) {
+        let Some(isolate_id) = self.retention_state(id, snapshot, class_id, RetentionState::Loading) else { return };
+        let state = match self.gateway.sample_instance(id, &isolate_id, class_id).await {
+            Ok(None) => RetentionState::NoInstances,
+            Ok(Some(target)) => match self.gateway.retaining_path(id, &isolate_id, &target).await {
+                Ok(path) => RetentionState::Found(path),
+                Err(e) => RetentionState::Failed(e),
+            },
+            Err(e) => RetentionState::Failed(e),
+        };
+        self.retention_state(id, snapshot, class_id, state);
+    }
+
+    /// Stores `state`; returns the main isolate when the session is connected.
+    fn retention_state(&self, id: &SessionId, snapshot: u32, class_id: &str, state: RetentionState) -> Option<String> {
+        let mut mems = self.lock();
+        let m = mems.get_mut(id).filter(|m| m.connected)?;
+        if let Some(e) = m.snapshots.set_retention(id, snapshot, class_id, state) {
+            self.bus.publish(e);
+        }
+        Some(m.main.id.clone())
+    }
+
+    /// Opens the declaration of a class of the retaining path in the IDE.
+    pub async fn open_class(&self, id: &SessionId, class_id: &str) {
+        let Some(isolate_id) = self.lock().get(id).filter(|m| m.connected).map(|m| m.main.id.clone()) else {
+            return;
+        };
+        if let Ok(Some(location)) = self.gateway.class_location(id, &isolate_id, class_id).await {
+            self.bus.publish(BridgeEvent::SourceLocationRequested { session_id: id.clone(), location });
+        }
     }
 
     /// Marks the session busy and returns its main isolate; `None` if busy or not connected.

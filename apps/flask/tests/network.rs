@@ -38,11 +38,21 @@ async fn rig_with(extensions: &[&str], profile: Arc<Mutex<Vec<Value>>>) -> Rig {
     });
     let sessions = SessionService::new(Arc::new(VmServiceGatewayImpl::default()), bus.clone(), Duration::from_secs(5));
     let channels: Arc<dyn VmChannels> = sessions.clone();
-    let net = NetworkService::new(Arc::new(VmNetworkGateway::new(channels)), bus.clone(), Duration::from_millis(50));
+    let net = NetworkService::new(
+        Arc::new(VmNetworkGateway::new(channels)),
+        Arc::new(flask::shared_kernel::AtomicFile),
+        bus.clone(),
+        Duration::from_millis(50),
+    );
     sessions.start();
     net.start();
     let id = SessionId("a".into());
-    bus.publish(BridgeEvent::SessionStarted { session_id: id.clone(), name: "a".into(), workspace_folder: None });
+    bus.publish(BridgeEvent::SessionStarted {
+        session_id: id.clone(),
+        name: "a".into(),
+        workspace_folder: None,
+        device_name: None,
+    });
     bus.publish(BridgeEvent::VmServiceUriReceived { session_id: id.clone(), uri: vm.uri.clone() });
     wait_until("connected", || async {
         sessions.current().sessions.first().is_some_and(|s| s.status == SessionStatus::Connected)
@@ -194,4 +204,123 @@ async fn spec_0004_ca_11_polls_never_overlap() {
     });
     wait_until("several polls", || async { total.load(Ordering::SeqCst) >= 3 }).await;
     assert_eq!(max.load(Ordering::SeqCst), 1);
+}
+
+// --- SPEC-0027: exportar HAR ---
+
+fn export_dir(tag: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("flask-har-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[tokio::test]
+async fn spec_0027_ca_01_exports_the_filtered_transactions_in_start_order_with_their_details() {
+    let (r, profile) = rig().await;
+    *profile.lock().unwrap() = vec![
+        req("3", 300, Some(390), Some(200)),
+        req("1", 100, Some(150), Some(200)),
+        req("2", 200, Some(260), Some(404)),
+    ];
+    let detail_calls = Arc::new(AtomicUsize::new(0));
+    let (calls, p) = (detail_calls.clone(), profile.clone());
+    r.vm.set_custom(move |m, params| match m {
+        POLL => Some(Ok(json!({"type": "HttpProfile", "timestamp": 1_000_000, "requests": p.lock().unwrap().clone()}))),
+        "ext.dart.io.getHttpProfileRequest" => {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let id = params["id"].as_str().unwrap().to_string();
+            let mut d = p.lock().unwrap().iter().find(|t| t["id"] == id.as_str()).cloned().unwrap();
+            d["response"]["headers"] = json!({"content-type": ["application/json"]});
+            d["responseBody"] = json!(br#"{"ok":true}"#.to_vec());
+            Some(Ok(d))
+        }
+        _ => Some(Ok(json!({"type": "Success"}))),
+    });
+    wait_until("three rows", || async { r.net.view(&r.id).transactions.len() == 3 }).await;
+    let path = export_dir("ok").join("out.har");
+    r.net.export_har(&r.id, path.clone()).await;
+    let har: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(har["log"]["version"], "1.2");
+    let entries = har["log"]["entries"].as_array().unwrap();
+    let statuses: Vec<i64> = entries.iter().map(|e| e["response"]["status"].as_i64().unwrap()).collect();
+    assert_eq!(statuses, [200, 404, 200]);
+    assert!(entries.iter().all(|e| e["response"]["content"]["text"] == r#"{"ok":true}"#));
+    assert_eq!(detail_calls.load(Ordering::SeqCst), 3);
+    assert!(matches!(
+        r.net.view(&r.id).har_export,
+        Some(flask::contexts::network::application::HarExport::Done { count: 3, .. })
+    ));
+}
+
+#[tokio::test]
+async fn spec_0027_ca_05_a_failed_write_leaves_no_partial_file() {
+    let (r, profile) = rig().await;
+    *profile.lock().unwrap() = vec![req("1", 100, Some(150), Some(200))];
+    wait_until("row", || async { r.net.view(&r.id).transactions.len() == 1 }).await;
+    let dir = export_dir("fail");
+    let path = dir.join("missing-dir").join("out.har");
+    r.net.export_har(&r.id, path.clone()).await;
+    assert!(matches!(r.net.view(&r.id).har_export, Some(flask::contexts::network::application::HarExport::Failed(_))));
+    assert!(!path.exists());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing left behind");
+}
+
+fn tx(
+    id: &str,
+    method: &str,
+    dur: i64,
+    code: Option<i64>,
+    error: Option<&str>,
+) -> flask::contexts::network::domain::HttpTransaction {
+    use flask::contexts::network::domain::{HttpRecord, HttpTransaction};
+    let r = HttpRecord {
+        id: id.into(),
+        method: method.into(),
+        uri: format!("https://api.test/{id}"),
+        start_time: 0,
+        end_time: Some(dur),
+        status_code: code,
+        error: error.map(Into::into),
+        ..Default::default()
+    };
+    HttpTransaction::from_record(0, &r, None, false)
+}
+
+#[test]
+fn spec_0028_ca_02_only_errors_combines_with_the_method_filter() {
+    let all = [
+        tx("ok", "GET", 10, Some(200), None),
+        tx("nf", "GET", 10, Some(404), None),
+        tx("se", "POST", 10, Some(500), None),
+        tx("fl", "GET", 10, None, Some("boom")),
+    ];
+    let shown = |f: &NetworkFilter| all.iter().filter(|t| f.matches(t)).map(|t| t.id.as_str()).collect::<Vec<_>>();
+    let mut f = NetworkFilter { only_errors: true, ..Default::default() };
+    assert_eq!(shown(&f), ["nf", "se", "fl"]);
+    f.methods.insert("GET".into());
+    assert_eq!(shown(&f), ["nf", "fl"]);
+}
+
+#[test]
+fn spec_0028_ca_03_only_slow_keeps_transactions_over_one_second() {
+    let all = [tx("fast", "GET", 1_000_000, Some(200), None), tx("slow", "GET", 1_500_000, Some(500), None)];
+    let f = NetworkFilter { only_slow: true, ..Default::default() };
+    assert_eq!(all.iter().filter(|t| f.matches(t)).map(|t| t.id.as_str()).collect::<Vec<_>>(), ["slow"]);
+    let both = NetworkFilter { only_slow: true, only_errors: true, ..Default::default() };
+    assert!(both.matches(&all[1]) && !both.matches(&all[0]));
+}
+
+#[tokio::test]
+async fn spec_0028_ca_01_the_view_counts_errors_over_the_whole_capture() {
+    let (r, profile) = rig().await;
+    profile.lock().unwrap().extend([
+        req("1", 1, Some(2), Some(200)),
+        req("2", 1, Some(2), Some(404)),
+        req("3", 1, Some(2), Some(500)),
+    ]);
+    wait_until("three", || async { r.net.view(&r.id).summary.total == 3 }).await;
+    r.net.set_filter(&r.id, NetworkFilter { only_errors: true, ..Default::default() });
+    let v = r.net.view(&r.id);
+    assert_eq!((v.summary.errors, v.transactions.len()), (2, 2));
 }

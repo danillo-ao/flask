@@ -1,6 +1,9 @@
 //! Casos de uso do Flutter inspector (SPEC-0009).
-use super::domain::{ObjectGroup, WidgetDetails, WidgetLayout, WidgetNode, WidgetPreview, WidgetProperty, WidgetTree};
+use super::domain::{
+    InspectorEvent, ObjectGroup, WidgetDetails, WidgetLayout, WidgetNode, WidgetPreview, WidgetProperty, WidgetTree,
+};
 use crate::contexts::bridge::public::BridgeEvent;
+use crate::contexts::performance::public::{Overlay, PerformanceEvent, RebuildCounts};
 use crate::contexts::session::public::{BuildMode, SessionEvent};
 use crate::shared_kernel::{EventBus, IsolateRef, SessionId, as_event};
 use async_trait::async_trait;
@@ -83,6 +86,18 @@ pub struct InspectorView {
     pub failure: Option<String>,
     pub details: Option<Fetch<WidgetDetails>>,
     pub preview: Option<Fetch<WidgetPreview>>,
+    /// SPEC-0033, as Performance reports them: `None` until debug paint is known.
+    pub debug_paint: Option<bool>,
+    pub rebuild_counting: bool,
+    /// Rebuilds of the selected widget's creation location; `None` with counting off or no location.
+    pub rebuild_count: Option<u64>,
+}
+
+/// Switches shown here and owned by Performance (SPEC-0033).
+#[derive(Clone, Copy, Default)]
+struct Shortcuts {
+    debug_paint: Option<bool>,
+    rebuild_counting: bool,
 }
 
 struct Insp {
@@ -110,13 +125,31 @@ impl Insp {
 // when Session publishes an eviction event.
 pub struct InspectorService {
     gateway: Arc<dyn InspectorGateway>,
+    rebuilds: Arc<dyn RebuildCounts>,
     bus: EventBus,
     insps: Mutex<HashMap<SessionId, Insp>>,
+    /// Kept apart from `insps`: Performance may report before this context sees the connection.
+    shortcuts: Mutex<HashMap<SessionId, Shortcuts>>,
 }
 
 impl InspectorService {
-    pub fn new(gateway: Arc<dyn InspectorGateway>, bus: EventBus) -> Arc<Self> {
-        Arc::new(Self { gateway, bus, insps: Mutex::default() })
+    pub fn new(gateway: Arc<dyn InspectorGateway>, rebuilds: Arc<dyn RebuildCounts>, bus: EventBus) -> Arc<Self> {
+        Arc::new(Self { gateway, rebuilds, bus, insps: Mutex::default(), shortcuts: Mutex::default() })
+    }
+
+    fn shortcuts(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Shortcuts>> {
+        self.shortcuts.lock().expect("inspector shortcuts poisoned")
+    }
+
+    /// "Mostrar bordas": Performance switches debug paint and reports back.
+    pub fn set_debug_paint(&self, id: &SessionId, on: bool) {
+        let overlay = Overlay::DebugPaint;
+        self.bus.publish(InspectorEvent::OverlayToggleRequested { session_id: id.clone(), overlay, on });
+    }
+
+    /// "Contar rebuilds": Performance switches the counting and reports back.
+    pub fn set_rebuild_counting(&self, id: &SessionId, on: bool) {
+        self.bus.publish(InspectorEvent::RebuildCountingToggleRequested { session_id: id.clone(), on });
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Insp>> {
@@ -128,6 +161,15 @@ impl InspectorService {
         let mut sub = self.bus.subscribe();
         tokio::spawn(async move {
             while let Some(ev) = sub.next().await {
+                match as_event::<PerformanceEvent>(&ev) {
+                    Some(PerformanceEvent::OverlayChanged { session_id, overlay: Overlay::DebugPaint, on }) => {
+                        this.shortcuts().entry(session_id.clone()).or_default().debug_paint = Some(*on);
+                    }
+                    Some(PerformanceEvent::RebuildCountingChanged { session_id, on }) => {
+                        this.shortcuts().entry(session_id.clone()).or_default().rebuild_counting = *on;
+                    }
+                    _ => {}
+                }
                 match as_event::<SessionEvent>(&ev) {
                     Some(SessionEvent::Connected { session_id, build_mode, main_isolate }) => {
                         this.on_connected(session_id, *build_mode == BuildMode::Debug, main_isolate)
@@ -286,6 +328,16 @@ impl InspectorService {
     }
 
     pub fn view(&self, id: &SessionId) -> InspectorView {
+        let shortcuts = self.shortcuts().get(id).copied().unwrap_or_default();
+        let mut view = self.tree_view(id);
+        let place = view.selected_id.as_deref().and_then(|s| view.root.as_ref()?.find(s)?.creation_location.clone());
+        view.debug_paint = shortcuts.debug_paint;
+        view.rebuild_counting = shortcuts.rebuild_counting;
+        view.rebuild_count = place.and_then(|l| self.rebuilds.rebuild_count(id, &l));
+        view
+    }
+
+    fn tree_view(&self, id: &SessionId) -> InspectorView {
         let insps = self.lock();
         let Some(i) = insps.get(id) else { return InspectorView { summary_only: true, ..Default::default() } };
         InspectorView {
@@ -299,6 +351,7 @@ impl InspectorService {
             failure: i.failure.clone(),
             details: i.details.clone(),
             preview: i.preview.clone(),
+            ..Default::default()
         }
     }
 

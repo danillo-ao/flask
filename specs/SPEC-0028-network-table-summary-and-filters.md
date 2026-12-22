@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Status | Proposta |
+| Status | Implementada |
 | Contexto | Network |
 | Criada em | 2026-12-21 |
 | Depende de | SPEC-0004 |

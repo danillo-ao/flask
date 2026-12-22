@@ -1,7 +1,7 @@
 //! Domínio de performance de frames (SPEC-0007) e rastreamento aprimorado (SPEC-0010).
 //! Rust puro: sem relógio, sem I/O.
 use crate::shared_kernel::{SessionId, SourceLocation};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 /// Microseconds, on the timeline clock of the app.
 pub type Micros = i64;
@@ -54,10 +54,30 @@ impl FrameTiming {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PerformanceEvent {
-    FrameRecorded { session_id: SessionId, frame: FrameTiming },
-    RefreshRateDetected { session_id: SessionId, rate: RefreshRate },
-    RebuildsRecorded { session_id: SessionId },
-    RebuildStatsReset { session_id: SessionId },
+    FrameRecorded {
+        session_id: SessionId,
+        frame: FrameTiming,
+    },
+    RefreshRateDetected {
+        session_id: SessionId,
+        rate: RefreshRate,
+    },
+    RebuildsRecorded {
+        session_id: SessionId,
+    },
+    RebuildStatsReset {
+        session_id: SessionId,
+    },
+    /// SPEC-0033: an overlay's state changed, whichever screen asked.
+    OverlayChanged {
+        session_id: SessionId,
+        overlay: Overlay,
+        on: bool,
+    },
+    RebuildCountingChanged {
+        session_id: SessionId,
+        on: bool,
+    },
 }
 
 /// Aggregates over the retained frames.
@@ -72,6 +92,25 @@ pub struct FrameStats {
     pub p90_raster: Micros,
 }
 
+/// Glossary: Frames mais lentos (SPEC-0031).
+pub const SLOWEST_FRAMES: usize = 10;
+
+/// Ranking key: greatest `elapsed` first, then the newest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Ranked(FrameTiming);
+
+impl Ord for Ranked {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (o.0.elapsed, o.0.start_time, o.0.number).cmp(&(self.0.elapsed, self.0.start_time, self.0.number))
+    }
+}
+
+impl PartialOrd for Ranked {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
 /// The frames of one session.
 pub struct FrameTimeline {
     session_id: SessionId,
@@ -80,11 +119,20 @@ pub struct FrameTimeline {
     paused: bool,
     /// Frames ever appended (replacements excluded); gives each retained frame a stable position.
     appended: u64,
+    /// The retained frames ordered for `slowest`, kept in step with `frames`.
+    ranking: BTreeSet<Ranked>,
 }
 
 impl FrameTimeline {
     pub fn new(session_id: SessionId) -> Self {
-        Self { session_id, refresh_rate: RefreshRate::DEFAULT, frames: VecDeque::new(), paused: false, appended: 0 }
+        Self {
+            session_id,
+            refresh_rate: RefreshRate::DEFAULT,
+            frames: VecDeque::new(),
+            paused: false,
+            appended: 0,
+            ranking: BTreeSet::new(),
+        }
     }
 
     /// `None` while paused: the frame is discarded (SPEC-0007 CA-11).
@@ -94,14 +142,17 @@ impl FrameTimeline {
         }
         // A repeated number replaces the earlier frame (CA-04).
         if let Some(old) = self.frames.iter_mut().rev().find(|f| f.number == frame.number) {
-            *old = frame.clone();
+            self.ranking.remove(&Ranked(std::mem::replace(old, frame.clone())));
         } else {
             self.frames.push_back(frame.clone());
             self.appended += 1;
             while self.frames.len() > MAX_FRAMES {
-                self.frames.pop_front();
+                if let Some(gone) = self.frames.pop_front() {
+                    self.ranking.remove(&Ranked(gone));
+                }
             }
         }
+        self.ranking.insert(Ranked(frame.clone()));
         Some(PerformanceEvent::FrameRecorded { session_id: self.session_id.clone(), frame })
     }
 
@@ -116,6 +167,12 @@ impl FrameTimeline {
 
     pub fn clear(&mut self) {
         self.frames.clear();
+        self.ranking.clear();
+    }
+
+    /// The `n` retained frames with the greatest total, worst first; ties, newest first.
+    pub fn slowest(&self, n: usize) -> Vec<FrameTiming> {
+        self.ranking.iter().take(n).map(|r| r.0.clone()).collect()
     }
 
     pub fn refresh_rate(&self) -> RefreshRate {
@@ -168,6 +225,49 @@ impl FrameTimeline {
             p90_raster: p90(|f| f.raster),
         }
     }
+}
+
+/// Glossary: Build mais caro (SPEC-0031).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CostliestBuild {
+    pub widget: String,
+    /// Duration minus the duration of its direct children.
+    pub self_time: Micros,
+}
+
+/// The framework's build phase; with widget build tracing on, each widget build is an event inside it.
+pub const BUILD_PHASE: &str = "BUILD";
+
+/// Among the widget build events of a frame trace (events nested in [`BUILD_PHASE`] on the same
+/// thread), the one with the greatest self time.
+pub fn costliest_build(trace: &TimelineTrace) -> Option<CostliestBuild> {
+    let mut best: Option<CostliestBuild> = None;
+    for (_, events) in trace.by_thread() {
+        let mut events = events;
+        events.sort_by_key(|e| (e.start, std::cmp::Reverse(e.duration)));
+        // (index, end, is a widget build, inside the build phase) of the open ancestors.
+        let mut stack: Vec<(usize, Micros, bool, bool)> = vec![];
+        let mut self_time: Vec<Micros> = events.iter().map(|e| e.duration).collect();
+        let mut is_build = vec![false; events.len()];
+        for (i, e) in events.iter().enumerate() {
+            while stack.last().is_some_and(|(_, end, ..)| *end <= e.start) {
+                stack.pop();
+            }
+            let inside = stack.last().is_some_and(|(_, _, _, inside)| *inside);
+            let build = inside && e.name != BUILD_PHASE;
+            if let Some((parent, _, true, _)) = stack.last() {
+                self_time[*parent] -= e.duration;
+            }
+            is_build[i] = build;
+            stack.push((i, e.start + e.duration, build, inside || e.name == BUILD_PHASE));
+        }
+        for (i, e) in events.iter().enumerate() {
+            if is_build[i] && best.as_ref().is_none_or(|b| self_time[i] > b.self_time) {
+                best = Some(CostliestBuild { widget: e.name.clone(), self_time: self_time[i] });
+            }
+        }
+    }
+    best
 }
 
 /// One timeline event of an interval.
@@ -315,6 +415,12 @@ pub struct RebuildLocation {
     pub widget_name: Option<String>,
 }
 
+/// Same file, line and column; `file://` URIs and plain paths of one file match.
+fn same_place(a: &SourceLocation, b: &SourceLocation) -> bool {
+    let path = |l: &SourceLocation| l.uri.strip_prefix("file://").unwrap_or(&l.uri).to_string();
+    a.line == b.line && a.column == b.column && path(a) == path(b)
+}
+
 /// One `Flutter.RebuiltWidgets` event: the rebuild counts of a frame and the locations first seen in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RebuiltWidgets {
@@ -370,6 +476,11 @@ impl RebuildStats {
 
     pub fn total(&self, id: i64) -> u64 {
         self.total.get(&id).copied().unwrap_or(0)
+    }
+
+    /// Rebuilds of the widgets created at `place` since the last reset (SPEC-0033).
+    pub fn total_at(&self, place: &SourceLocation) -> u64 {
+        self.locations.values().filter(|l| same_place(&l.location, place)).map(|l| self.total(l.id)).sum()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -563,5 +674,73 @@ mod tests {
         t.record(frame(1, 1));
         t.clear();
         assert_eq!(t.stats(), FrameStats::default());
+    }
+
+    fn timed(number: i64, elapsed: Micros) -> FrameTiming {
+        FrameTiming { number, start_time: number * 1_000, elapsed, build: 0, raster: 0, vsync_overhead: 0 }
+    }
+
+    fn timeline_of(frames: impl IntoIterator<Item = FrameTiming>) -> FrameTimeline {
+        let mut t = FrameTimeline::new(SessionId("s".into()));
+        for f in frames {
+            t.record(f);
+        }
+        t
+    }
+
+    #[test]
+    fn spec_0031_ca_01_ranking_has_the_ten_greatest_totals_descending() {
+        let t = timeline_of((1..=15).map(|n| timed(n, [5, 30, 12, 7, 40][n as usize % 5] * 1_000 + n)));
+        let got: Vec<_> = t.slowest(SLOWEST_FRAMES).iter().map(|f| f.elapsed).collect();
+        let mut all: Vec<_> = t.frames().iter().map(|f| f.elapsed).collect();
+        all.sort_unstable_by(|a, b| b.cmp(a));
+        assert_eq!(got, all[..10]);
+    }
+
+    #[test]
+    fn spec_0031_ca_02_ties_put_the_newest_first() {
+        let t = timeline_of([timed(1, 20_000), timed(2, 20_000), timed(3, 1_000)]);
+        assert_eq!(t.slowest(2).iter().map(|f| f.number).collect::<Vec<_>>(), [2, 1]);
+    }
+
+    #[test]
+    fn spec_0031_ca_03_a_frame_leaving_the_window_leaves_the_ranking() {
+        let mut t = timeline_of([timed(0, 99_000)]);
+        for n in 1..=MAX_FRAMES as i64 {
+            t.record(timed(n, 1_000));
+        }
+        assert!(t.slowest(SLOWEST_FRAMES).iter().all(|f| f.number != 0));
+        // A replaced frame is ranked by its new total only.
+        t.record(timed(5, 50_000));
+        t.record(timed(5, 2_000));
+        assert_eq!(t.slowest(1)[0].elapsed, 2_000);
+        assert_eq!(t.slowest(usize::MAX).len(), MAX_FRAMES);
+    }
+
+    #[test]
+    fn spec_0031_ca_07_clear_empties_the_ranking() {
+        let mut t = timeline_of([timed(1, 5_000)]);
+        t.clear();
+        assert!(t.slowest(SLOWEST_FRAMES).is_empty());
+    }
+
+    fn ev(name: &str, start: Micros, duration: Micros) -> TraceEvent {
+        TraceEvent { name: name.into(), category: "Dart".into(), thread_name: "ui".into(), start, duration }
+    }
+
+    #[test]
+    fn spec_0031_ca_04_costliest_build_uses_self_time() {
+        let trace = TimelineTrace {
+            events: vec![
+                ev("Frame", 0, 30_000),
+                ev(BUILD_PHASE, 1_000, 20_000),
+                ev("HomeScreen", 1_000, 11_000),
+                ev("Text", 2_000, 3_000),
+                ev("ProdutoCard", 12_000, 7_000),
+                ev("LAYOUT", 22_000, 6_000),
+            ],
+        };
+        assert_eq!(costliest_build(&trace), Some(CostliestBuild { widget: "HomeScreen".into(), self_time: 8_000 }));
+        assert_eq!(costliest_build(&TimelineTrace { events: vec![ev("LAYOUT", 0, 9_000)] }), None);
     }
 }

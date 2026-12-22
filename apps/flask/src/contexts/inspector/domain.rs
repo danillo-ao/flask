@@ -1,4 +1,5 @@
 //! Domínio do Flutter inspector (SPEC-0009). Rust puro: sem relógio, sem I/O.
+use crate::contexts::performance::public::Overlay;
 use crate::shared_kernel::{SessionId, SourceLocation};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -33,6 +34,19 @@ impl WidgetNode {
     pub fn count(&self) -> usize {
         1 + self.children.iter().map(WidgetNode::count).sum::<usize>()
     }
+
+    /// Ids of the loaded nodes that have loaded children: what "Recolher tudo" folds (SPEC-0033).
+    pub fn parent_ids(&self) -> HashSet<String> {
+        let mut ids = HashSet::new();
+        let mut stack = vec![self];
+        while let Some(n) = stack.pop() {
+            if !n.children.is_empty() {
+                ids.insert(n.value_id.clone());
+                stack.extend(&n.children);
+            }
+        }
+        ids
+    }
 }
 
 /// Name under which the framework's inspector retains references (`flask.inspector.<generation>`).
@@ -47,9 +61,28 @@ impl ObjectGroup {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum InspectorEvent {
-    WidgetTreeLoaded { session_id: SessionId, generation: u64, root: Arc<WidgetNode> },
-    WidgetSelected { session_id: SessionId, value_id: String },
-    WidgetSelectionCleared { session_id: SessionId },
+    WidgetTreeLoaded {
+        session_id: SessionId,
+        generation: u64,
+        root: Arc<WidgetNode>,
+    },
+    WidgetSelected {
+        session_id: SessionId,
+        value_id: String,
+    },
+    WidgetSelectionCleared {
+        session_id: SessionId,
+    },
+    /// SPEC-0033: switches the inspector shows but Performance owns.
+    OverlayToggleRequested {
+        session_id: SessionId,
+        overlay: Overlay,
+        on: bool,
+    },
+    RebuildCountingToggleRequested {
+        session_id: SessionId,
+        on: bool,
+    },
 }
 
 /// What a finished load changed: events to publish and the group to dispose now.

@@ -8,7 +8,7 @@ use flask::contexts::console::domain::{EvaluationState, LogLevel, LogSource, Str
 use flask::contexts::console::infrastructure::{VmConsoleGateway, lookup_in};
 use flask::contexts::session::application::{SessionService, SessionStatus, VmChannels};
 use flask::contexts::session::infrastructure::VmServiceGatewayImpl;
-use flask::shared_kernel::{EventBus, SessionId};
+use flask::shared_kernel::{AtomicFile, EventBus, LocalAppendFile, SessionId};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,7 +26,12 @@ async fn rig() -> Rig {
     let (vm, bus) = (FakeVm::start().await, EventBus::default());
     let sessions = SessionService::new(Arc::new(VmServiceGatewayImpl::default()), bus.clone(), Duration::from_secs(5));
     let channels: Arc<dyn VmChannels> = sessions.clone();
-    let console = ConsoleService::new(Arc::new(VmConsoleGateway::new(lookup_in(channels))), bus.clone());
+    let console = ConsoleService::new(
+        Arc::new(VmConsoleGateway::new(lookup_in(channels))),
+        Arc::new(AtomicFile),
+        Arc::new(LocalAppendFile),
+        bus.clone(),
+    );
     sessions.start();
     console.start();
     let seen = Arc::new(Mutex::new(vec![]));
@@ -39,7 +44,12 @@ async fn rig() -> Rig {
         }
     });
     let id = SessionId("a".into());
-    bus.publish(BridgeEvent::SessionStarted { session_id: id.clone(), name: "a".into(), workspace_folder: None });
+    bus.publish(BridgeEvent::SessionStarted {
+        session_id: id.clone(),
+        name: "a".into(),
+        workspace_folder: None,
+        device_name: None,
+    });
     bus.publish(BridgeEvent::VmServiceUriReceived { session_id: id.clone(), uri: vm.uri.clone() });
     wait_until("connected", || async {
         sessions.current().sessions.first().is_some_and(|s| s.status == SessionStatus::Connected)

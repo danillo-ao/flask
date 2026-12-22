@@ -190,6 +190,10 @@ impl PerformancePanel {
                     chart_header(ui, &mut self.scroll, &view);
                     chart(ui, &mut self.scroll, svc, id, &view);
                 });
+                theme::panel().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    slowest(ui, svc, id, &view);
+                });
                 ui.columns(2, |cols| {
                     theme::panel().show(&mut cols[0], |ui| {
                         ui.set_width(ui.available_width());
@@ -582,6 +586,62 @@ fn frame_tooltip(ui: &mut egui::Ui, f: &FrameTiming, rate: RefreshRate) {
     ui.label(theme::small("Clique para ver os detalhes do frame."));
 }
 
+/// `há 12,3 s`: how long before the newest retained frame `start` began.
+pub fn frame_age(newest_start: Micros, start: Micros) -> String {
+    format!("há {:.1} s", (newest_start - start).max(0) as f64 / 1_000_000.0).replace('.', ",")
+}
+
+/// "Frames mais lentos" (SPEC-0031 section 8); a click selects the frame like a click on its bar.
+fn slowest(ui: &mut egui::Ui, svc: &Arc<PerformanceService>, id: &SessionId, view: &PerformanceView) {
+    ui.label(theme::title("Frames mais lentos"));
+    ui.add_space(4.0);
+    if view.slowest.is_empty() {
+        ui.label(theme::muted(EMPTY));
+        return;
+    }
+    let newest = view.frames.last().map_or(0, |f| f.start_time);
+    let budget = view.refresh_rate.frame_budget();
+    let fixed = [96.0, 80.0, 80.0, 80.0];
+    let w = [fixed[0], (ui.available_width() - fixed.iter().sum::<f32>()).max(120.0), fixed[1], fixed[2], fixed[3]];
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (h, width) in ["Hora", "Widget", "Build", "Raster", "Total"].into_iter().zip(w) {
+            ui.add_sized([width, ROW_HEIGHT], egui::Label::new(theme::small(h)));
+        }
+    });
+    theme::header_line(ui);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for (f, build) in &view.slowest {
+        let selected = view.selected.as_ref().is_some_and(|(n, _)| *n == f.number);
+        let over = |v: Micros| if v > budget { theme::RED } else { theme::TEXT };
+        let r = egui::Frame::new()
+            .fill(if selected { theme::SELECTED } else { egui::Color32::TRANSPARENT })
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let widget = build.as_ref().map_or_else(|| "—".to_string(), |b| b.widget.clone());
+                    let cells = [
+                        theme::mono(frame_age(newest, f.start_time)).color(theme::MUTED),
+                        theme::mono(widget).color(theme::TEXT_SOFT),
+                        theme::mono(format_ms(f.build)).color(over(f.build)),
+                        theme::mono(format_ms(f.raster)).color(over(f.raster)),
+                        theme::mono(format_ms(f.elapsed)).color(over(f.elapsed)),
+                    ];
+                    for (cell, width) in cells.into_iter().zip(w) {
+                        ui.add_sized([width, ROW_HEIGHT], egui::Label::new(cell).truncate());
+                    }
+                });
+            })
+            .response
+            .interact(egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if r.clicked() {
+            let (svc, id, number) = (svc.clone(), id.clone(), f.number);
+            tokio::spawn(async move { svc.select_frame(&id, number).await });
+        }
+    }
+}
+
 fn events(ui: &mut egui::Ui, svc: &Arc<PerformanceService>, id: &SessionId, view: &PerformanceView) {
     let Some((number, trace)) = &view.selected else {
         ui.label(theme::title("Detalhes do frame"));
@@ -737,6 +797,12 @@ mod tests {
     fn spec_0010_ca_05_row_without_location_reads_unknown() {
         assert_eq!(rebuild_location_label(&row(9, None, 1, 1)), "local desconhecido");
         assert_eq!(rebuild_location_label(&row(20, Some("Text"), 1, 1)), "main.dart:20");
+    }
+
+    #[test]
+    fn spec_0031_frame_age_is_relative_to_the_newest_frame() {
+        assert_eq!(frame_age(13_000_000, 700_000), "há 12,3 s");
+        assert_eq!(frame_age(1, 5), "há 0,0 s");
     }
 
     #[test]

@@ -34,8 +34,20 @@ pub struct GcEvent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MemoryEvent {
-    MemorySampled { session_id: SessionId, sample: MemorySample },
-    GcObserved { session_id: SessionId, gc: GcEvent },
+    MemorySampled {
+        session_id: SessionId,
+        sample: MemorySample,
+    },
+    GcObserved {
+        session_id: SessionId,
+        gc: GcEvent,
+    },
+    /// SPEC-0032.
+    RetainingPathResolved {
+        session_id: SessionId,
+        class_id: String,
+        path: RetainingPath,
+    },
 }
 
 /// Rolling window of samples and GC events of one session.
@@ -87,6 +99,8 @@ impl MemoryTimeline {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClassStats {
+    /// `classRef.id`; empty when the VM sent none.
+    pub class_id: String,
     pub class_name: String,
     pub library_uri: String,
     pub instances: i64,
@@ -99,6 +113,76 @@ pub struct AllocationSnapshot {
     pub taken_at: Millis,
     pub gc_before: bool,
     pub classes: Vec<ClassStats>,
+    /// Retaining paths asked for in this profile, by class id (SPEC-0032).
+    pub retention: HashMap<String, RetentionState>,
+}
+
+/// Classes the VM uses to hold references; never a first retainer (SPEC-0032 glossary).
+const VM_INTERNAL_CLASSES: [&str; 5] = ["_List", "_Map", "_Set", "_Closure", "Context"];
+/// Elements asked for in `getRetainingPath`.
+pub const RETAINING_PATH_LIMIT: usize = 16;
+
+/// One link of a retaining path: the object and how it holds the previous one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RetainingElement {
+    pub class_name: String,
+    pub library_uri: String,
+    pub class_id: Option<String>,
+    pub parent_field: Option<String>,
+    pub parent_list_index: Option<i64>,
+    pub parent_map_key: Option<String>,
+}
+
+impl RetainingElement {
+    /// `ImageCache._cache[key]`: class, the field and the index or key holding the previous link.
+    pub fn label(&self) -> String {
+        let mut s = self.class_name.clone();
+        if let Some(f) = &self.parent_field {
+            s.push('.');
+            s.push_str(f);
+        }
+        if let Some(i) = self.parent_list_index {
+            s.push_str(&format!("[{i}]"));
+        }
+        if let Some(k) = &self.parent_map_key {
+            s.push_str(&format!("[{k}]"));
+        }
+        s
+    }
+}
+
+/// Glossary: Caminho de retenção. `elements[0]` is the target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetainingPath {
+    pub class_name: String,
+    pub elements: Vec<RetainingElement>,
+    pub gc_root_type: String,
+    pub truncated: bool,
+}
+
+impl RetainingPath {
+    /// `length` is the full path length the VM reported.
+    pub fn new(class_name: String, elements: Vec<RetainingElement>, gc_root_type: String, length: usize) -> Self {
+        let truncated = length > elements.len();
+        Self { class_name, elements, gc_root_type, truncated }
+    }
+
+    /// Glossary: Primeiro dono. The GC root type when no link qualifies.
+    pub fn first_retainer(&self) -> String {
+        self.elements
+            .iter()
+            .skip(1)
+            .find(|e| !VM_INTERNAL_CLASSES.contains(&e.class_name.as_str()))
+            .map_or_else(|| self.gc_root_type.clone(), |e| e.class_name.clone())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RetentionState {
+    Loading,
+    Found(RetainingPath),
+    NoInstances,
+    Failed(String),
 }
 
 /// The last [`MAX_SNAPSHOTS`] snapshots of a session.
@@ -111,7 +195,8 @@ pub struct SnapshotStore {
 impl SnapshotStore {
     pub fn add(&mut self, taken_at: Millis, gc_before: bool, classes: Vec<ClassStats>) -> u32 {
         self.next_id += 1;
-        self.items.push_back(AllocationSnapshot { id: self.next_id, taken_at, gc_before, classes });
+        let retention = HashMap::new();
+        self.items.push_back(AllocationSnapshot { id: self.next_id, taken_at, gc_before, classes, retention });
         while self.items.len() > MAX_SNAPSHOTS {
             self.items.pop_front();
         }
@@ -120,6 +205,27 @@ impl SnapshotStore {
 
     pub fn all(&self) -> Vec<AllocationSnapshot> {
         self.items.iter().cloned().collect()
+    }
+
+    /// Records the retention of `class_id` in profile `snapshot`; `None` when that profile is gone.
+    pub fn set_retention(
+        &mut self,
+        session_id: &SessionId,
+        snapshot: u32,
+        class_id: &str,
+        state: RetentionState,
+    ) -> Option<MemoryEvent> {
+        let s = self.items.iter_mut().find(|s| s.id == snapshot)?;
+        let event = match &state {
+            RetentionState::Found(path) => Some(MemoryEvent::RetainingPathResolved {
+                session_id: session_id.clone(),
+                class_id: class_id.to_string(),
+                path: path.clone(),
+            }),
+            _ => None,
+        };
+        s.retention.insert(class_id.to_string(), state);
+        event
     }
 }
 
@@ -164,11 +270,17 @@ mod tests {
     }
 
     fn class(n: &str, i: i64, b: i64) -> ClassStats {
-        ClassStats { class_name: n.into(), library_uri: "package:app/a.dart".into(), instances: i, bytes: b }
+        ClassStats {
+            class_id: format!("classes/{n}"),
+            class_name: n.into(),
+            library_uri: "package:app/a.dart".into(),
+            instances: i,
+            bytes: b,
+        }
     }
 
     fn snap(classes: Vec<ClassStats>) -> AllocationSnapshot {
-        AllocationSnapshot { id: 1, taken_at: 0, gc_before: true, classes }
+        AllocationSnapshot { id: 1, taken_at: 0, gc_before: true, classes, retention: HashMap::new() }
     }
 
     #[test]
@@ -216,5 +328,52 @@ mod tests {
         }
         let ids: Vec<_> = s.all().iter().map(|x| x.id).collect();
         assert_eq!(ids, (2..=11).collect::<Vec<_>>());
+    }
+
+    fn link(class: &str) -> RetainingElement {
+        RetainingElement { class_name: class.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn spec_0032_ca_03_first_retainer_skips_vm_internal_classes() {
+        let path = RetainingPath::new(
+            "Uint8List".into(),
+            vec![link("Uint8List"), link("_List"), link("ImageCache")],
+            "isolate_object_store".into(),
+            3,
+        );
+        assert_eq!(path.first_retainer(), "ImageCache");
+        let only_internal = RetainingPath::new("A".into(), vec![link("A"), link("_Map")], "root".into(), 2);
+        assert_eq!(only_internal.first_retainer(), "root");
+    }
+
+    #[test]
+    fn spec_0032_ca_04_a_longer_path_than_returned_is_truncated() {
+        let elements = vec![link("A"); RETAINING_PATH_LIMIT];
+        assert!(RetainingPath::new("A".into(), elements.clone(), "r".into(), 30).truncated);
+        assert!(!RetainingPath::new("A".into(), elements, "r".into(), 16).truncated);
+    }
+
+    #[test]
+    fn spec_0032_ca_05_map_key_follows_the_field_in_brackets() {
+        let e = RetainingElement {
+            parent_field: Some("_cache".into()),
+            parent_map_key: Some("key".into()),
+            ..link("ImageCache")
+        };
+        assert_eq!(e.label(), "ImageCache._cache[key]");
+        assert_eq!(RetainingElement { parent_list_index: Some(3), ..link("_List") }.label(), "_List[3]");
+    }
+
+    #[test]
+    fn spec_0032_ca_06_a_new_profile_starts_without_retention() {
+        let (mut store, sid) = (SnapshotStore::default(), SessionId("s".into()));
+        let first = store.add(0, false, vec![class("A", 1, 1)]);
+        let path = RetainingPath::new("A".into(), vec![link("A")], "r".into(), 1);
+        let event = store.set_retention(&sid, first, "classes/A", RetentionState::Found(path));
+        assert!(matches!(event, Some(MemoryEvent::RetainingPathResolved { .. })));
+        store.add(1, false, vec![class("A", 1, 1)]);
+        let all = store.all();
+        assert_eq!((all[0].retention.len(), all[1].retention.len()), (1, 0));
     }
 }

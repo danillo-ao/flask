@@ -1,12 +1,17 @@
 //! Painel do monitor de memória (SPEC-0006 seção 8, SPEC-0008), no sistema visual do artefato de referência (ADR-0010).
 use super::application::{MemoryService, MemoryView, POLL_INTERVAL};
-use super::domain::{AllocationSnapshot, GcEvent, GcSpace, MemorySample, Millis, allocation_diff};
+use super::domain::{
+    AllocationSnapshot, GcEvent, GcSpace, MemorySample, Millis, RETAINING_PATH_LIMIT, RetainingPath, RetentionState,
+    allocation_diff,
+};
 use crate::shared_kernel::{SessionId, now_ms, theme};
 use chrono::TimeZone;
 use eframe::egui;
 use std::sync::Arc;
 
 pub const EMPTY_CLASSES: &str = "Capture um perfil de alocação para ver as classes.";
+pub const RETENTION_LOADING: &str = "Buscando uma instância…";
+pub const NO_INSTANCES: &str = "Nenhuma instância viva agora; capture um perfil novo.";
 const WINDOWS_S: [(i64, &str); 3] = [(60, "1 min"), (300, "5 min"), (600, "10 min")];
 const CHART_HEIGHT: f32 = 220.0;
 const ROW_HEIGHT: f32 = 22.0;
@@ -66,6 +71,8 @@ pub struct MemoryPanel {
     /// Snapshot ids the user picked, oldest pick first (at most two).
     picked: Vec<u32>,
     search: String,
+    /// Class whose retention panel is open, with the profile it belongs to (SPEC-0032).
+    retention_of: Option<(u32, String)>,
 }
 
 impl Default for MemoryPanel {
@@ -78,6 +85,7 @@ impl Default for MemoryPanel {
             compare: false,
             picked: vec![],
             search: String::new(),
+            retention_of: None,
         }
     }
 }
@@ -98,7 +106,7 @@ impl MemoryPanel {
                 });
                 theme::panel().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    self.snapshots(ui, &view);
+                    self.snapshots(ui, svc, id, &view);
                 });
             });
         });
@@ -267,7 +275,7 @@ impl MemoryPanel {
             });
     }
 
-    fn snapshots(&mut self, ui: &mut egui::Ui, view: &MemoryView) {
+    fn snapshots(&mut self, ui: &mut egui::Ui, svc: &Arc<MemoryService>, id: &SessionId, view: &MemoryView) {
         self.picked.retain(|id| view.snapshots.iter().any(|s| s.id == *id));
         ui.horizontal(|ui| {
             ui.label(theme::title("Alocações por classe"));
@@ -300,6 +308,14 @@ impl MemoryPanel {
             (false, [.., last]) => find(*last).map(plain_rows),
             _ => None,
         };
+        // Retention belongs to the profile shown alone (SPEC-0032 CA-06).
+        let shown = match (self.compare, self.picked.as_slice()) {
+            (false, [.., last]) => find(*last),
+            _ => None,
+        };
+        if self.retention_of.as_ref().is_some_and(|(s, _)| shown.is_none_or(|p| p.id != *s)) {
+            self.retention_of = None;
+        }
         let Some(rows) = rows else {
             ui.add_space(12.0);
             ui.vertical_centered(|ui| ui.label(theme::muted(EMPTY_CLASSES)));
@@ -308,11 +324,14 @@ impl MemoryPanel {
         };
         let needle = self.search.to_lowercase();
         let rows: Vec<_> =
-            rows.into_iter().filter(|r| needle.is_empty() || r.0.to_lowercase().contains(&needle)).collect();
+            rows.into_iter().filter(|r| needle.is_empty() || r.name.to_lowercase().contains(&needle)).collect();
         let (c1, c2) = if self.compare { ("Δ instâncias", "Δ bytes") } else { ("Instâncias", "Bytes") };
         ui.horizontal(|ui| {
             for (w, h) in [(120.0, c1), (120.0, c2)] {
                 ui.add_sized([w, 28.0], egui::Label::new(theme::small(h)));
+            }
+            if shown.is_some() {
+                ui.add_sized([RETAINED_BY_WIDTH, 28.0], egui::Label::new(theme::small("Retida por")));
             }
             ui.label(theme::small("Classe · biblioteca"));
         });
@@ -323,22 +342,124 @@ impl MemoryPanel {
             rows.len(),
             |ui, range| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for (name, lib, i, b) in &rows[range] {
+                for row in &rows[range] {
                     let r = ui.horizontal(|ui| {
                         let (i, b) = if self.compare {
-                            (format_delta(*i), format_delta(*b))
+                            (format_delta(row.instances), format_delta(row.bytes))
                         } else {
-                            (i.to_string(), format_mb(*b))
+                            (row.instances.to_string(), format_mb(row.bytes))
                         };
                         ui.add_sized([120.0, ROW_HEIGHT], egui::Label::new(theme::mono(i)));
                         ui.add_sized([120.0, ROW_HEIGHT], egui::Label::new(theme::mono(b)));
-                        ui.add(egui::Label::new(theme::mono(name)).truncate());
-                        ui.label(theme::muted(lib));
+                        if let Some(p) = shown {
+                            ui.allocate_ui(egui::vec2(RETAINED_BY_WIDTH, ROW_HEIGHT), |ui| {
+                                self.retained_by(ui, svc, id, p, row);
+                            });
+                        }
+                        ui.add(egui::Label::new(theme::mono(&row.name)).truncate());
+                        ui.label(theme::muted(&row.lib));
                     });
                     theme::row_line(ui, r.response.rect.with_max_x(ui.max_rect().right()));
                 }
             },
         );
+        self.retention_panel(ui, svc, id, view);
+    }
+}
+
+const RETAINED_BY_WIDTH: f32 = 150.0;
+
+impl MemoryPanel {
+    /// "Retida por" cell: the first retainer once asked for, else the "Ver retenção" button.
+    fn retained_by(
+        &mut self,
+        ui: &mut egui::Ui,
+        svc: &Arc<MemoryService>,
+        id: &SessionId,
+        profile: &AllocationSnapshot,
+        row: &Row,
+    ) {
+        if row.class_id.is_empty() {
+            return;
+        }
+        let state = profile.retention.get(&row.class_id);
+        let text = match state {
+            None => {
+                let ask = egui::Button::new(egui::RichText::new("Ver retenção").size(11.0)).small();
+                if ui.add(ask).clicked() {
+                    self.retention_of = Some((profile.id, row.class_id.clone()));
+                    let (svc, id, snapshot, class) = (svc.clone(), id.clone(), profile.id, row.class_id.clone());
+                    tokio::spawn(async move { svc.show_retention(&id, snapshot, &class).await });
+                }
+                return;
+            }
+            Some(RetentionState::Loading) => "…".to_string(),
+            Some(RetentionState::Found(p)) => p.first_retainer(),
+            Some(RetentionState::NoInstances) => "—".to_string(),
+            Some(RetentionState::Failed(_)) => "falhou".to_string(),
+        };
+        let link = egui::Button::new(theme::mono(text).color(theme::BLUE)).frame(false);
+        if ui.add(link).on_hover_text("Ver o caminho de retenção").clicked() {
+            self.retention_of = Some((profile.id, row.class_id.clone()));
+        }
+    }
+
+    /// "Retenção · <Classe>" (SPEC-0032 section 8), below the table.
+    fn retention_panel(&mut self, ui: &mut egui::Ui, svc: &Arc<MemoryService>, id: &SessionId, view: &MemoryView) {
+        let Some((snapshot, class_id)) = self.retention_of.clone() else { return };
+        let Some(profile) = view.snapshots.iter().find(|s| s.id == snapshot) else { return };
+        let Some(state) = profile.retention.get(&class_id) else { return };
+        let name = profile.classes.iter().find(|c| c.class_id == class_id).map_or("", |c| c.class_name.as_str());
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(theme::title(format!("Retenção · {name}")));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::icon_button(ui, theme::Icon::Close, "Fechar").clicked() {
+                    self.retention_of = None;
+                }
+            });
+        });
+        match state {
+            RetentionState::Loading => {
+                ui.label(theme::muted(RETENTION_LOADING));
+            }
+            RetentionState::NoInstances => {
+                ui.label(theme::muted(NO_INSTANCES));
+            }
+            RetentionState::Failed(e) => {
+                ui.label(egui::RichText::new(e).size(12.0).color(theme::RED));
+                if ui.button("Tentar de novo").clicked() {
+                    let (svc, id) = (svc.clone(), id.clone());
+                    tokio::spawn(async move { svc.show_retention(&id, snapshot, &class_id).await });
+                }
+            }
+            RetentionState::Found(path) => path_lines(ui, svc, id, path),
+        }
+    }
+}
+
+/// The path from the target to the root, one link per line; links with a class open its source.
+fn path_lines(ui: &mut egui::Ui, svc: &Arc<MemoryService>, id: &SessionId, path: &RetainingPath) {
+    for (i, e) in path.elements.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(theme::mono(if i == 0 { "  " } else { "← " }).color(theme::MUTED));
+            let label = theme::mono(e.label()).color(if i == 0 { theme::TEXT } else { theme::TEXT_SOFT });
+            match &e.class_id {
+                Some(class) => {
+                    if ui.add(egui::Button::new(label).frame(false)).on_hover_text("Abrir no editor").clicked() {
+                        let (svc, id, class) = (svc.clone(), id.clone(), class.clone());
+                        tokio::spawn(async move { svc.open_class(&id, &class).await });
+                    }
+                }
+                None => {
+                    ui.label(label);
+                }
+            }
+        });
+    }
+    ui.label(theme::mono(format!("raiz: {}", path.gc_root_type)).color(theme::MUTED));
+    if path.truncated {
+        ui.label(theme::small(format!("caminho cortado em {RETAINING_PATH_LIMIT} elos")).color(theme::WARN));
     }
 }
 
@@ -388,19 +509,44 @@ fn toggle(picked: &mut Vec<u32>, id: u32) {
     }
 }
 
-type Row = (String, String, i64, i64);
+/// A class line of the table: its figures, or their change when comparing.
+struct Row {
+    name: String,
+    lib: String,
+    class_id: String,
+    instances: i64,
+    bytes: i64,
+}
 
 fn plain_rows(s: &AllocationSnapshot) -> Vec<Row> {
-    let mut v: Vec<Row> =
-        s.classes.iter().map(|c| (c.class_name.clone(), c.library_uri.clone(), c.instances, c.bytes)).collect();
-    v.sort_by_key(|a| std::cmp::Reverse(a.3));
+    let mut v: Vec<Row> = s
+        .classes
+        .iter()
+        .map(|c| Row {
+            name: c.class_name.clone(),
+            lib: c.library_uri.clone(),
+            class_id: c.class_id.clone(),
+            instances: c.instances,
+            bytes: c.bytes,
+        })
+        .collect();
+    v.sort_by_key(|r| std::cmp::Reverse(r.bytes));
     v
 }
 
 /// The older snapshot is always `A`, whichever the user picked first.
 fn diff_rows(a: &AllocationSnapshot, b: &AllocationSnapshot) -> Vec<Row> {
     let (a, b) = if a.id <= b.id { (a, b) } else { (b, a) };
-    allocation_diff(a, b).into_iter().map(|d| (d.class_name, d.library_uri, d.delta_instances, d.delta_bytes)).collect()
+    allocation_diff(a, b)
+        .into_iter()
+        .map(|d| Row {
+            name: d.class_name,
+            lib: d.library_uri,
+            class_id: String::new(),
+            instances: d.delta_instances,
+            bytes: d.delta_bytes,
+        })
+        .collect()
 }
 
 fn theme_empty(painter: &egui::Painter, rect: egui::Rect, text: &str) {

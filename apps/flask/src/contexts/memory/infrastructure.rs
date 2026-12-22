@@ -1,8 +1,8 @@
 //! Adaptador do monitor de memória sobre o VM Service (SPEC-0006 seção 7).
 use super::application::{HeapUsage, MemoryGateway};
-use super::domain::{ClassStats, GcEvent, GcSpace};
+use super::domain::{ClassStats, GcEvent, GcSpace, RETAINING_PATH_LIMIT, RetainingElement, RetainingPath};
 use crate::contexts::session::public::{StreamEvent, VmCallError, VmChannel, VmChannels};
-use crate::shared_kernel::{SessionId, now_ms};
+use crate::shared_kernel::{SessionId, SourceLocation, now_ms};
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
@@ -32,6 +32,7 @@ pub fn parse_allocation_profile(r: &Value) -> Vec<ClassStats> {
         .filter_map(|m| {
             let class = &m["classRef"];
             Some(ClassStats {
+                class_id: class["id"].as_str().unwrap_or("").to_string(),
                 class_name: class["name"].as_str()?.to_string(),
                 library_uri: class["library"]["uri"].as_str().unwrap_or("").to_string(),
                 instances: int(&m["instancesCurrent"]).unwrap_or(0),
@@ -50,6 +51,50 @@ pub fn parse_gc_event(e: &Value) -> GcEvent {
         space: if scavenge { GcSpace::New } else { GcSpace::Old },
         reason,
     }
+}
+
+/// Each retention call gives up after this long (SPEC-0032 section 7).
+const RETENTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// `getRetainingPath` to a [`RetainingPath`]; instance ids are not kept.
+pub fn parse_retaining_path(r: &Value) -> RetainingPath {
+    let elements: Vec<RetainingElement> = r["elements"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|e| {
+            let class = &e["value"]["class"];
+            let field = match &e["parentField"] {
+                Value::String(s) => Some(s.clone()),
+                f => f["name"].as_str().map(str::to_string), // older VMs send a FieldRef
+            };
+            let key = &e["parentMapKey"];
+            RetainingElement {
+                class_name: class["name"].as_str().unwrap_or("?").to_string(),
+                library_uri: class["library"]["uri"].as_str().unwrap_or("").to_string(),
+                class_id: class["id"].as_str().map(str::to_string),
+                parent_field: field,
+                parent_list_index: int(&e["parentListIndex"]),
+                parent_map_key: key["valueAsString"]
+                    .as_str()
+                    .or_else(|| key["class"]["name"].as_str())
+                    .map(str::to_string),
+            }
+        })
+        .collect();
+    let length = int(&r["length"]).and_then(|l| usize::try_from(l).ok()).unwrap_or(elements.len());
+    let class_name = elements.first().map(|e| e.class_name.clone()).unwrap_or_default();
+    RetainingPath::new(class_name, elements, r["gcRootType"].as_str().unwrap_or("?").to_string(), length)
+}
+
+/// A class's `location` from `getObject`; `None` without a line.
+pub fn parse_class_location(r: &Value) -> Option<SourceLocation> {
+    let l = &r["location"];
+    Some(SourceLocation {
+        uri: l["script"]["uri"].as_str()?.to_string(),
+        line: u32::try_from(int(&l["line"])?).ok()?,
+        column: int(&l["column"]).and_then(|c| u32::try_from(c).ok()),
+    })
 }
 
 pub struct VmMemoryGateway {
@@ -93,6 +138,35 @@ impl MemoryGateway for VmMemoryGateway {
         Ok(parse_allocation_profile(&self.call(id, "getAllocationProfile", params).await?))
     }
 
+    async fn sample_instance(
+        &self,
+        id: &SessionId,
+        isolate_id: &str,
+        class_id: &str,
+    ) -> Result<Option<String>, String> {
+        let params = json!({"isolateId": isolate_id, "objectId": class_id, "limit": 1});
+        let r = timed(self.call(id, "getInstances", params)).await?;
+        if int(&r["totalCount"]).unwrap_or(0) == 0 {
+            return Ok(None);
+        }
+        Ok(r["instances"][0]["id"].as_str().map(str::to_string))
+    }
+
+    async fn retaining_path(&self, id: &SessionId, isolate_id: &str, target_id: &str) -> Result<RetainingPath, String> {
+        let params = json!({"isolateId": isolate_id, "targetId": target_id, "limit": RETAINING_PATH_LIMIT});
+        Ok(parse_retaining_path(&timed(self.call(id, "getRetainingPath", params)).await?))
+    }
+
+    async fn class_location(
+        &self,
+        id: &SessionId,
+        isolate_id: &str,
+        class_id: &str,
+    ) -> Result<Option<SourceLocation>, String> {
+        let r = timed(self.call(id, "getObject", json!({"isolateId": isolate_id, "objectId": class_id}))).await?;
+        Ok(parse_class_location(&r))
+    }
+
     async fn watch_gc(&self, id: &SessionId) -> Result<mpsc::UnboundedReceiver<GcEvent>, String> {
         let channel = self.channel(id)?;
         let mut events = channel.events(); // subscribe before listening: no event is missed
@@ -115,6 +189,10 @@ impl MemoryGateway for VmMemoryGateway {
     }
 }
 
+async fn timed(call: impl std::future::Future<Output = Result<Value, String>>) -> Result<Value, String> {
+    tokio::time::timeout(RETENTION_TIMEOUT, call).await.unwrap_or_else(|_| Err("Tempo esgotado.".into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,5 +208,28 @@ mod tests {
         assert_eq!((c[0].class_name.as_str(), c[0].instances, c[0].bytes), ("Foo", 4, 64));
         assert_eq!(parse_gc_event(&json!({"timestamp": 5, "gcType": "Scavenge"})).space, GcSpace::New);
         assert_eq!(parse_gc_event(&json!({"timestamp": 5, "reason": "old space"})).space, GcSpace::Old);
+    }
+
+    #[test]
+    fn spec_0032_parses_the_retaining_path() {
+        let r = json!({"type": "RetainingPath", "length": 30, "gcRootType": "isolate_object_store", "elements": [
+            {"value": {"type": "@Instance", "id": "objects/1", "class": {"id": "classes/9", "name": "Uint8List", "library": {"uri": "dart:typed_data"}}}},
+            {"value": {"type": "@Instance", "id": "objects/2", "class": {"id": "classes/3", "name": "_Map"}},
+             "parentMapKey": {"type": "@Instance", "class": {"name": "String"}, "valueAsString": "key"}},
+            {"value": {"type": "@Instance", "id": "objects/3", "class": {"id": "classes/7", "name": "ImageCache"}}, "parentField": "_cache"},
+            {"value": {"type": "@Instance", "class": {"name": "_List"}}, "parentListIndex": 2},
+            {"value": {"type": "@Instance", "class": {"name": "Old"}}, "parentField": {"type": "@Field", "name": "f"}}]});
+        let p = parse_retaining_path(&r);
+        assert!(p.truncated);
+        assert_eq!((p.class_name.as_str(), p.gc_root_type.as_str()), ("Uint8List", "isolate_object_store"));
+        let labels: Vec<_> = p.elements.iter().map(RetainingElement::label).collect();
+        assert_eq!(labels, ["Uint8List", "_Map[key]", "ImageCache._cache", "_List[2]", "Old.f"]);
+        assert_eq!(p.elements[2].class_id.as_deref(), Some("classes/7"));
+        assert_eq!(p.first_retainer(), "ImageCache");
+        let loc = parse_class_location(
+            &json!({"location": {"script": {"uri": "package:app/a.dart"}, "line": 4, "column": 7}}),
+        );
+        assert_eq!(loc, Some(SourceLocation { uri: "package:app/a.dart".into(), line: 4, column: Some(7) }));
+        assert_eq!(parse_class_location(&json!({"location": {"script": {"uri": "dart:core"}, "tokenPos": 3}})), None);
     }
 }

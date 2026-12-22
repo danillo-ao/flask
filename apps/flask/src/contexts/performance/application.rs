@@ -1,14 +1,16 @@
 //! Casos de uso de performance de frames (SPEC-0007) e rastreamento aprimorado (SPEC-0010).
 use super::domain::{
-    DebugOverlays, EnhancedTracing, FrameStats, FrameTimeline, FrameTiming, Micros, Overlay, RebuildRow, RebuildStats,
-    RebuiltWidgets, RefreshRate, TimelineTrace, TracingOption,
+    CostliestBuild, DebugOverlays, EnhancedTracing, FrameStats, FrameTimeline, FrameTiming, Micros, Overlay,
+    PerformanceEvent, RebuildRow, RebuildStats, RebuiltWidgets, RefreshRate, SLOWEST_FRAMES, TimelineTrace,
+    TracingOption, costliest_build,
 };
 use crate::contexts::bridge::public::BridgeEvent;
+use crate::contexts::inspector::public::InspectorEvent;
 use crate::contexts::session::public::{BuildMode, SessionEvent};
-use crate::shared_kernel::{EventBus, IsolateRef, SessionId, as_event};
+use crate::shared_kernel::{EventBus, ExportFile, IsolateRef, SessionId, SourceLocation, as_event};
 use async_trait::async_trait;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinHandle};
@@ -52,12 +54,6 @@ pub trait PerformanceGateway: Send + Sync {
     ) -> Result<bool, String>;
 }
 
-/// The file the user chose for an export.
-pub trait ExportFile: Send + Sync {
-    /// Writes all of `bytes` or leaves the file as it was.
-    fn write(&self, path: &Path, bytes: &[u8]) -> Result<(), String>;
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExportStatus {
     Running,
@@ -89,6 +85,8 @@ pub struct PerformanceView {
     pub export: Option<ExportStatus>,
     pub selected: Option<(i64, FrameTrace)>,
     pub failure: Option<String>,
+    /// Frames mais lentos, worst first, with the costliest build once known (SPEC-0031).
+    pub slowest: Vec<(FrameTiming, Option<CostliestBuild>)>,
 }
 
 struct Perf {
@@ -103,6 +101,14 @@ struct Perf {
     selected: Option<(i64, FrameTrace)>,
     failure: Option<String>,
     frames_task: Option<AbortHandle>,
+    /// Costliest build per ranked frame number: `None` while its timeline loads or when it has none.
+    builds: HashMap<i64, Option<CostliestBuild>>,
+}
+
+/// Rebuild totals by creation location, for other contexts (SPEC-0033).
+pub trait RebuildCounts: Send + Sync {
+    /// Total since the last reset; `None` while counting is off.
+    fn rebuild_count(&self, id: &SessionId, location: &SourceLocation) -> Option<u64>;
 }
 
 /// Records the frames of each connected session and drives the overlays.
@@ -129,6 +135,18 @@ impl PerformanceService {
         let mut sub = self.bus.subscribe();
         tokio::spawn(async move {
             while let Some(ev) = sub.next().await {
+                // SPEC-0033: the inspector asks; this context stays the only one calling the extensions.
+                match as_event::<InspectorEvent>(&ev) {
+                    Some(InspectorEvent::OverlayToggleRequested { session_id, overlay, on }) => {
+                        let (this, id, overlay, on) = (this.clone(), session_id.clone(), *overlay, *on);
+                        tokio::spawn(async move { this.set_overlay(&id, overlay, on).await });
+                    }
+                    Some(InspectorEvent::RebuildCountingToggleRequested { session_id, on }) => {
+                        let (this, id, on) = (this.clone(), session_id.clone(), *on);
+                        tokio::spawn(async move { this.set_rebuild_counting(&id, on).await });
+                    }
+                    _ => {}
+                }
                 match as_event::<SessionEvent>(&ev) {
                     Some(SessionEvent::Connected { session_id, main_isolate, build_mode }) => {
                         this.on_connected(session_id, main_isolate, *build_mode == BuildMode::Debug)
@@ -184,6 +202,7 @@ impl PerformanceService {
                     selected: None,
                     failure: None,
                     frames_task: None,
+                    builds: HashMap::new(),
                 },
             );
         }
@@ -207,6 +226,9 @@ impl PerformanceService {
                     FlutterEvent::Rebuilds(r) => Some(p.rebuilds.record(&key, r)),
                 });
                 if let Some(e) = published {
+                    if matches!(e, PerformanceEvent::FrameRecorded { .. }) {
+                        this.look_up_builds(&key);
+                    }
                     this.bus.publish(e);
                 }
             }
@@ -244,13 +266,47 @@ impl PerformanceService {
             }
             // SPEC-0010 CA-10: rebuild tracking exists only in debug.
             let tracking = if debug { read(Toggle::TrackRebuilds).await } else { None };
-            if let Some(p) = this.lock().get_mut(&id) {
+            let changes = this.lock().get_mut(&id).map(|p| {
+                let before = p.switches();
                 p.tracing = tracing;
                 p.overlays = overlays;
                 p.sync_build_counts();
                 p.rebuilds.enabled = tracking == Some(true);
+                p.changes_since(&id, before)
+            });
+            for e in changes.into_iter().flatten() {
+                this.bus.publish(e);
             }
         });
+    }
+
+    /// With widget build tracing on, fetches once the timeline of each newly ranked frame and keeps
+    /// its costliest build while the frame is retained (SPEC-0031 section 6).
+    fn look_up_builds(self: &Arc<Self>, id: &SessionId) {
+        let wanted = {
+            let mut perfs = self.lock();
+            let Some(p) = perfs.get_mut(id) else { return };
+            let timeline = &p.timeline;
+            p.builds.retain(|n, _| timeline.find(*n).is_some());
+            if p.tracing.widget_builds != Some(true) && p.tracing.user_widget_builds != Some(true) {
+                return;
+            }
+            let new: Vec<FrameTiming> =
+                timeline.slowest(SLOWEST_FRAMES).into_iter().filter(|f| !p.builds.contains_key(&f.number)).collect();
+            for f in &new {
+                p.builds.insert(f.number, None);
+            }
+            new
+        };
+        for f in wanted {
+            let (this, id) = (self.clone(), id.clone());
+            tokio::spawn(async move {
+                let found = this.gateway.timeline(&id, f.start_time, f.elapsed).await.ok();
+                if let Some(slot) = this.lock().get_mut(&id).and_then(|p| p.builds.get_mut(&f.number)) {
+                    *slot = found.as_ref().and_then(costliest_build);
+                }
+            });
+        }
     }
 
     fn fail(&self, id: &SessionId, e: String) {
@@ -275,6 +331,15 @@ impl PerformanceService {
             export: p.export.clone(),
             selected: p.selected.clone(),
             failure: p.failure.clone(),
+            slowest: p
+                .timeline
+                .slowest(SLOWEST_FRAMES)
+                .into_iter()
+                .map(|f| {
+                    let build = p.builds.get(&f.number).cloned().flatten();
+                    (f, build)
+                })
+                .collect(),
         }
     }
 
@@ -287,6 +352,7 @@ impl PerformanceService {
     pub fn clear(&self, id: &SessionId) {
         if let Some(p) = self.lock().get_mut(id) {
             p.timeline.clear();
+            p.builds.clear();
             p.selected = None;
         }
     }
@@ -330,6 +396,7 @@ impl PerformanceService {
         let p = perfs.get_mut(id)?;
         match result {
             Ok(v) => {
+                let before = p.switches();
                 match t {
                     Toggle::Overlay(o) => p.overlays.set(o, Some(v)),
                     Toggle::Tracing(o) => p.tracing.set(o, Some(v)),
@@ -337,6 +404,9 @@ impl PerformanceService {
                 }
                 p.sync_build_counts();
                 p.failure = None;
+                for e in p.changes_since(id, before) {
+                    self.bus.publish(e);
+                }
                 Some(v)
             }
             Err(e) => {
@@ -418,7 +488,34 @@ impl PerformanceService {
     }
 }
 
+impl RebuildCounts for PerformanceService {
+    fn rebuild_count(&self, id: &SessionId, location: &SourceLocation) -> Option<u64> {
+        let perfs = self.lock();
+        let p = perfs.get(id).filter(|p| p.rebuilds.enabled)?;
+        Some(p.rebuilds.total_at(location))
+    }
+}
+
 impl Perf {
+    fn switches(&self) -> (DebugOverlays, bool) {
+        (self.overlays, self.rebuilds.enabled)
+    }
+
+    /// `OverlayChanged` and `RebuildCountingChanged` for what differs from `before` (SPEC-0033).
+    fn changes_since(&self, id: &SessionId, (overlays, counting): (DebugOverlays, bool)) -> Vec<PerformanceEvent> {
+        let mut events: Vec<PerformanceEvent> = Overlay::ALL
+            .into_iter()
+            .filter_map(|o| {
+                let on = self.overlays.get(o).filter(|now| overlays.get(o) != Some(*now))?;
+                Some(PerformanceEvent::OverlayChanged { session_id: id.clone(), overlay: o, on })
+            })
+            .collect();
+        if counting != self.rebuilds.enabled {
+            events.push(PerformanceEvent::RebuildCountingChanged { session_id: id.clone(), on: self.rebuilds.enabled });
+        }
+        events
+    }
+
     /// The build counts overlay mirrors the widget builds option.
     fn sync_build_counts(&mut self) {
         self.overlays.widget_build_counts = self.tracing.widget_builds;

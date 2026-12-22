@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Status | Proposta |
+| Status | Implementada |
 | Contexto | Performance |
 | Criada em | 2026-12-21 |
 | Depende de | SPEC-0007, SPEC-0010 |

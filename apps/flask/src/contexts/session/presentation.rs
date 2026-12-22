@@ -1,6 +1,6 @@
 //! Barra lateral de sessões (SPEC-0002 seção 8).
 use super::application::{SessionStatus, SessionView, SessionsSnapshot};
-use super::domain::BuildMode;
+use super::domain::{BuildMode, SessionTarget};
 use crate::shared_kernel::{SessionId, theme};
 use eframe::egui;
 
@@ -31,6 +31,25 @@ pub fn build_mode_label(m: Option<BuildMode>) -> &'static str {
         Some(BuildMode::Profile) => "profile",
         None => "—",
     }
+}
+
+/// "Pixel 8 · android · debug" with a device; "app_pedidos · debug" without (SPEC-0026).
+pub fn subtitle_text(s: &SessionView) -> String {
+    let mode = build_mode_label(s.build_mode);
+    match &s.target.device_name {
+        Some(device) => match &s.target.operating_system {
+            Some(os) => format!("{device} · {os} · {mode}"),
+            None => format!("{device} · {mode}"),
+        },
+        None => format!("{} · {mode}", s.workspace_folder.as_deref().map_or("—", folder_name)),
+    }
+}
+
+/// Status bar text: "Flask X · Dart Y · Flutter Z"; only "Flask X" without an active session.
+pub fn versions_line(flask: &str, target: Option<&SessionTarget>) -> String {
+    let Some(t) = target else { return format!("Flask {flask}") };
+    let v = |o: &Option<String>| o.clone().unwrap_or_else(|| "—".into());
+    format!("Flask {flask} · Dart {} · Flutter {}", v(&t.dart_version), v(&t.flutter_version))
 }
 
 /// What the user did in the sidebar this frame.
@@ -104,8 +123,7 @@ fn subtitle(ui: &mut egui::Ui, s: &SessionView) {
         let (color, bg) = status_colors(s.status);
         theme::tag_on(ui, status_label(s.status), color, bg);
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let place = s.workspace_folder.as_deref().map_or("—", folder_name);
-            let text = theme::small(format!("{place} · {}", build_mode_label(s.build_mode))).color(theme::MUTED);
+            let text = theme::small(subtitle_text(s)).color(theme::MUTED);
             let r = ui.add(egui::Label::new(text).truncate().selectable(false));
             if let Some(folder) = &s.workspace_folder {
                 r.on_hover_text(folder.strip_prefix("file://").unwrap_or(folder));
@@ -129,10 +147,16 @@ fn details(ui: &mut egui::Ui, s: &SessionView) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 3.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(theme::small("VM Service").color(theme::MUTED));
-                ui.label(theme::small(s.protocol_version.as_deref().unwrap_or("—")).color(theme::TEXT_SOFT));
-            });
+            for (label, value) in [
+                ("VM Service", &s.protocol_version),
+                ("Dart", &s.target.dart_version),
+                ("Flutter", &s.target.flutter_version),
+            ] {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(theme::small(label).color(theme::MUTED));
+                    ui.label(theme::small(value.as_deref().unwrap_or("—")).color(theme::TEXT_SOFT));
+                });
+            }
             // Isolates flow inline and wrap only when the sidebar runs out of width.
             ui.horizontal_wrapped(|ui| {
                 ui.label(theme::small("Isolates").color(theme::MUTED));
@@ -156,6 +180,40 @@ pub fn empty(ui: &mut egui::Ui) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn view(device: Option<&str>) -> SessionView {
+        SessionView {
+            id: SessionId("s".into()),
+            name: "app".into(),
+            workspace_folder: Some("file:///Users/x/dev/app_pedidos".into()),
+            status: SessionStatus::Connected,
+            build_mode: Some(BuildMode::Debug),
+            protocol_version: None,
+            failure_reason: None,
+            isolates: vec![],
+            main_isolate: None,
+            target: SessionTarget {
+                device_name: device.map(str::to_string),
+                operating_system: Some("android".into()),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn spec_0026_ca_01_and_02_card_shows_device_or_falls_back_to_the_folder() {
+        assert_eq!(subtitle_text(&view(Some("Pixel 8"))), "Pixel 8 · android · debug");
+        assert_eq!(subtitle_text(&view(None)), "app_pedidos · debug");
+    }
+
+    #[test]
+    fn spec_0026_ca_05_status_bar_versions_with_dashes_for_unknown() {
+        let t = SessionTarget { dart_version: Some("3.5.0".into()), ..Default::default() };
+        assert_eq!(versions_line("0.1.0", Some(&t)), "Flask 0.1.0 · Dart 3.5.0 · Flutter —");
+        assert_eq!(versions_line("0.1.0", None), "Flask 0.1.0");
+    }
+
     #[test]
     fn folder_name_is_last_segment() {
         assert_eq!(super::folder_name("/Users/x/dev/app_pedidos/"), "app_pedidos");

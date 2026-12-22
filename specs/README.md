@@ -35,17 +35,17 @@ Este índice **não** é imutável: atualize-o no mesmo PR que cria uma spec ou 
 | [SPEC-0020](SPEC-0020-inspector-preview-on-demand.md) | Prévia do widget sob demanda no inspector | Inspector | Implementada | 0009 | — |
 | [SPEC-0021](SPEC-0021-continuous-cpu-usage.md) | Uso de CPU contínuo do isolate principal | CPU Profiler | Proposta | 0005 | — |
 | [SPEC-0022](SPEC-0022-session-overview.md) | Visão geral da sessão | Overview | Proposta | 0003, 0004, 0006, 0007, 0021 | — |
-| [SPEC-0023](SPEC-0023-bridge-health-screen.md) | Tela da bridge com a saúde dos vínculos | Bridge | Proposta | 0001 | — |
-| [SPEC-0024](SPEC-0024-start-debugging-from-flask.md) | Iniciar o app em debug pelo VS Code a partir do Flask | Bridge | Proposta | 0001, 0002 | — |
+| [SPEC-0023](SPEC-0023-bridge-health-screen.md) | Tela da bridge com a saúde dos vínculos | Bridge | Implementada | 0001 | — |
+| [SPEC-0024](SPEC-0024-start-debugging-from-flask.md) | Iniciar o app em debug pelo VS Code a partir do Flask | Bridge | Implementada | 0001, 0002 | — |
 | [SPEC-0025](SPEC-0025-hot-reload-through-ide.md) | Hot reload e hot restart pelo VS Code | Bridge | Proposta | 0001, 0002 | — |
-| [SPEC-0026](SPEC-0026-session-device-and-versions.md) | Dispositivo e versões da sessão | Session | Proposta | 0001, 0002 | — |
-| [SPEC-0027](SPEC-0027-network-har-and-curl.md) | Exportar HAR e copiar requisição como cURL | Network | Proposta | 0004 | — |
-| [SPEC-0028](SPEC-0028-network-table-summary-and-filters.md) | Resumo, filtros de erro e lentidão, tipo e credenciais mascaradas | Network | Proposta | 0004 | — |
-| [SPEC-0029](SPEC-0029-export-and-persist-logs.md) | Exportar logs e gravá-los em disco | Console | Proposta | 0003, 0011 | — |
-| [SPEC-0030](SPEC-0030-console-level-counts-and-grouping.md) | Contagem por nível e logger, e agrupamento por logger | Console | Proposta | 0003, 0011 | — |
-| [SPEC-0031](SPEC-0031-slowest-frames.md) | Ranking dos frames mais lentos | Performance | Proposta | 0007, 0010 | — |
-| [SPEC-0032](SPEC-0032-class-retaining-path.md) | Caminho de retenção de uma instância por classe | Memory | Proposta | 0006 | — |
-| [SPEC-0033](SPEC-0033-inspector-toolbar-shortcuts.md) | Atalhos na barra do inspector: expandir tudo, debug paint e rebuilds | Inspector | Proposta | 0007, 0009, 0010, 0018 | — |
+| [SPEC-0026](SPEC-0026-session-device-and-versions.md) | Dispositivo e versões da sessão | Session | Implementada | 0001, 0002 | — |
+| [SPEC-0027](SPEC-0027-network-har-and-curl.md) | Exportar HAR e copiar requisição como cURL | Network | Implementada | 0004 | — |
+| [SPEC-0028](SPEC-0028-network-table-summary-and-filters.md) | Resumo, filtros de erro e lentidão, tipo e credenciais mascaradas | Network | Implementada | 0004 | — |
+| [SPEC-0029](SPEC-0029-export-and-persist-logs.md) | Exportar logs e gravá-los em disco | Console | Implementada | 0003, 0011 | — |
+| [SPEC-0030](SPEC-0030-console-level-counts-and-grouping.md) | Contagem por nível e logger, e agrupamento por logger | Console | Implementada | 0003, 0011 | — |
+| [SPEC-0031](SPEC-0031-slowest-frames.md) | Ranking dos frames mais lentos | Performance | Implementada | 0007, 0010 | — |
+| [SPEC-0032](SPEC-0032-class-retaining-path.md) | Caminho de retenção de uma instância por classe | Memory | Implementada | 0006 | — |
+| [SPEC-0033](SPEC-0033-inspector-toolbar-shortcuts.md) | Atalhos na barra do inspector: expandir tudo, debug paint e rebuilds | Inspector | Implementada | 0007, 0009, 0010, 0018 | — |
 
 ## Ordem sugerida de implementação
 

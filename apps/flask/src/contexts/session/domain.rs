@@ -50,9 +50,40 @@ pub enum SessionEvent {
         session_id: SessionId,
         build_mode: BuildMode,
     },
+    /// SPEC-0026: after the handshake, and again when the Flutter version arrives.
+    TargetResolved {
+        session_id: SessionId,
+        target: SessionTarget,
+    },
     Disconnected {
         session_id: SessionId,
     },
+}
+
+/// Device and platform the app runs on, with its Dart and Flutter versions
+/// (glossary: Alvo da sessão). Each field is set at most once; blanks stay absent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionTarget {
+    pub device_name: Option<String>,
+    /// `android`, `ios`, `macos`, `linux`, `windows`, `fuchsia`.
+    pub operating_system: Option<String>,
+    /// Number only, as `3.5.0`.
+    pub dart_version: Option<String>,
+    pub flutter_version: Option<String>,
+}
+
+fn set_once(field: &mut Option<String>, value: Option<&str>) -> bool {
+    let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else { return false };
+    if field.is_some() {
+        return false;
+    }
+    *field = Some(v.to_string());
+    true
+}
+
+/// `getVM.version` is "3.5.0 (stable) (Tue Jul 30 …) on \"macos_arm64\"": keep the number.
+pub fn dart_version_number(raw: &str) -> Option<&str> {
+    raw.split_whitespace().next()
 }
 
 /// VM Service address, normalized to `ws(s)://host[:port]/<auth>/ws`.
@@ -110,6 +141,7 @@ pub struct DebugSession {
     protocol_version: Option<String>,
     failure_reason: Option<String>,
     main: Option<IsolateRef>,
+    target: SessionTarget,
     isolates: HashMap<String, IsolateRef>,
     // Start order; the fallback main isolate is the first non-system to start.
     order: Vec<String>,
@@ -127,6 +159,7 @@ impl DebugSession {
             protocol_version: None,
             failure_reason: None,
             main: None,
+            target: SessionTarget::default(),
             isolates: HashMap::new(),
             order: Vec::new(),
         }
@@ -149,6 +182,32 @@ impl DebugSession {
     }
     pub fn main_isolate(&self) -> Option<&IsolateRef> {
         self.main.as_ref()
+    }
+    pub fn target(&self) -> &SessionTarget {
+        &self.target
+    }
+
+    /// Device name from the IDE; set once.
+    pub fn set_device_name(&mut self, name: Option<&str>) {
+        set_once(&mut self.target.device_name, name);
+    }
+
+    /// Platform and Dart version from `getVM`, right after `connect`.
+    pub fn resolve_vm(&mut self, operating_system: Option<&str>, raw_dart_version: Option<&str>) -> Vec<SessionEvent> {
+        if self.state != DebugSessionState::Connected {
+            return vec![];
+        }
+        set_once(&mut self.target.operating_system, operating_system);
+        set_once(&mut self.target.dart_version, raw_dart_version.and_then(dart_version_number));
+        vec![SessionEvent::TargetResolved { session_id: self.session_id.clone(), target: self.target.clone() }]
+    }
+
+    /// The `flutterVersion` service answered; no event when nothing changed.
+    pub fn resolve_flutter_version(&mut self, version: &str) -> Vec<SessionEvent> {
+        if self.state != DebugSessionState::Connected || !set_once(&mut self.target.flutter_version, Some(version)) {
+            return vec![];
+        }
+        vec![SessionEvent::TargetResolved { session_id: self.session_id.clone(), target: self.target.clone() }]
     }
     /// Isolates in start order.
     pub fn isolates(&self) -> Vec<IsolateRef> {
@@ -371,5 +430,28 @@ mod tests {
         let a = VmServiceUri::parse("http://127.0.0.1:5000/abc=/").unwrap();
         let b = VmServiceUri::parse("ws://127.0.0.1:5000/abc=/ws").unwrap();
         assert_eq!((a.as_str(), a == b), ("ws://127.0.0.1:5000/abc=/ws", true));
+    }
+
+    #[test]
+    fn spec_0026_ca_03_dart_version_keeps_only_the_number() {
+        let mut s = connected();
+        let ev =
+            s.resolve_vm(Some("android"), Some("3.5.0 (stable) (Tue Jul 30 15:34:06 2024 +0000) on \"android_arm64\""));
+        assert_eq!(ev.len(), 1);
+        assert_eq!(s.target().dart_version.as_deref(), Some("3.5.0"));
+        assert_eq!(s.target().operating_system.as_deref(), Some("android"));
+    }
+
+    #[test]
+    fn spec_0026_fields_are_set_once_and_blanks_stay_absent() {
+        let mut s = connected();
+        s.set_device_name(Some("  "));
+        s.set_device_name(Some("Pixel 8"));
+        s.set_device_name(Some("iPhone"));
+        assert_eq!(s.target().device_name.as_deref(), Some("Pixel 8"));
+        assert_eq!(s.resolve_flutter_version("3.24.0").len(), 1);
+        assert!(s.resolve_flutter_version("3.24.0").is_empty());
+        assert!(s.resolve_flutter_version("9.9.9").is_empty());
+        assert_eq!(s.target().flutter_version.as_deref(), Some("3.24.0"));
     }
 }

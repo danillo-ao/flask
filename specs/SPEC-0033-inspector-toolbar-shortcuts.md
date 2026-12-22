@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Status | Proposta |
+| Status | Implementada |
 | Contexto | Inspector |
 | Criada em | 2026-12-21 |
 | Depende de | SPEC-0007, SPEC-0009, SPEC-0010, SPEC-0018 |

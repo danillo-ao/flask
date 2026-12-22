@@ -5,6 +5,10 @@ use std::sync::Arc;
 
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 pub const MAX_TRANSACTIONS: usize = 2000;
+/// Glossary (SPEC-0022): a transaction is slow when it lasted more than this.
+pub const SLOW_AFTER: Micros = 1_000_000;
+/// Stands in for the hidden part of a sensitive header (SPEC-0028).
+pub const MASK: &str = "••••••";
 
 /// Microseconds on the VM clock.
 pub type Micros = i64;
@@ -145,15 +149,116 @@ impl HttpTransaction {
             .map(|b| b.full_length)
             .or_else(|| self.content_length.and_then(|c| usize::try_from(c).ok()))
     }
+
+    /// Glossary: Requisição com erro (SPEC-0028).
+    pub fn is_error(&self) -> bool {
+        match self.status {
+            TransactionStatus::Failed => true,
+            TransactionStatus::Completed => self.status_code.is_some_and(|c| c >= 400),
+            TransactionStatus::Pending => false,
+        }
+    }
+
+    /// Glossary: Requisição lenta (SPEC-0022).
+    pub fn is_slow(&self) -> bool {
+        self.duration().is_some_and(|d| d > SLOW_AFTER)
+    }
+
+    /// Response `content-type` without parameters; `None` without one.
+    pub fn mime_type(&self) -> Option<String> {
+        let ty = content_type(self.response_headers.as_ref());
+        let ty = ty.split(';').next().unwrap_or_default().trim();
+        (!ty.is_empty()).then(|| ty.to_string())
+    }
+}
+
+/// Glossary: Cabeçalho sensível (SPEC-0028).
+pub fn is_sensitive_header(name: &str) -> bool {
+    ["authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key"]
+        .iter()
+        .any(|h| name.eq_ignore_ascii_case(h))
+}
+
+/// Value to show for a header: sensitive ones keep only their auth scheme.
+pub fn mask_header(name: &str, value: &str) -> String {
+    if !is_sensitive_header(name) {
+        return value.to_string();
+    }
+    match value.split_once(' ') {
+        Some((scheme, _)) if ["bearer", "basic", "digest"].iter().any(|s| scheme.eq_ignore_ascii_case(s)) => {
+            format!("{scheme} {MASK}")
+        }
+        _ => MASK.into(),
+    }
+}
+
+/// Counts over every recorded transaction, kept up to date by each upsert.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CaptureCounts {
+    pub errors: usize,
+    pub slow: usize,
+}
+
+impl CaptureCounts {
+    fn add(&mut self, t: &HttpTransaction) {
+        self.errors += usize::from(t.is_error());
+        self.slow += usize::from(t.is_slow());
+    }
+    fn remove(&mut self, t: &HttpTransaction) {
+        self.errors -= usize::from(t.is_error());
+        self.slow -= usize::from(t.is_slow());
+    }
+}
+
+/// Value object (SPEC-0028): counts over the whole capture, time and bytes
+/// over the visible transactions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CaptureSummary {
+    pub total: usize,
+    pub errors: usize,
+    pub slow: usize,
+    /// From the earliest start to the latest end of the visible finished ones.
+    pub elapsed: Option<Micros>,
+    pub bytes: u64,
+}
+
+impl CaptureSummary {
+    pub fn new(capture: &NetworkCapture, visible: &[Arc<HttpTransaction>]) -> Self {
+        let finished = || visible.iter().filter_map(|t| Some((t.start_time, t.end_time?)));
+        let start = finished().map(|(s, _)| s).min();
+        let end = finished().map(|(_, e)| e).max();
+        Self {
+            total: capture.len(),
+            errors: capture.counts.errors,
+            slow: capture.counts.slow,
+            elapsed: start.zip(end).map(|(s, e)| e - s),
+            bytes: visible.iter().map(|t| t.response_size().unwrap_or(0) as u64).sum(),
+        }
+    }
 }
 
 /// Events published by Network.
 #[derive(Clone, Debug)]
 pub enum NetworkEvent {
-    RecordingStarted { session_id: SessionId },
-    RecordingPaused { session_id: SessionId },
-    TransactionUpserted { session_id: SessionId, transaction: Arc<HttpTransaction> },
-    CaptureCleared { session_id: SessionId },
+    RecordingStarted {
+        session_id: SessionId,
+    },
+    RecordingPaused {
+        session_id: SessionId,
+    },
+    TransactionUpserted {
+        session_id: SessionId,
+        transaction: Arc<HttpTransaction>,
+    },
+    CaptureCleared {
+        session_id: SessionId,
+    },
+    /// SPEC-0027.
+    HarExported {
+        session_id: SessionId,
+        path: std::path::PathBuf,
+        count: usize,
+    },
 }
 
 /// Aggregate: the transactions of one session, oldest `start_time` first.
@@ -165,6 +270,7 @@ pub struct NetworkCapture {
     by_key: HashMap<String, Arc<HttpTransaction>>,
     recording: bool,
     last_update: Micros,
+    counts: CaptureCounts,
 }
 
 impl NetworkCapture {
@@ -173,7 +279,15 @@ impl NetworkCapture {
     }
 
     pub fn with_capacity(session_id: SessionId, capacity: usize) -> Self {
-        Self { session_id, capacity, list: vec![], by_key: HashMap::new(), recording: false, last_update: 0 }
+        Self {
+            session_id,
+            capacity,
+            list: vec![],
+            by_key: HashMap::new(),
+            recording: false,
+            last_update: 0,
+            counts: CaptureCounts::default(),
+        }
     }
 
     pub fn recording(&self) -> bool {
@@ -190,6 +304,9 @@ impl NetworkCapture {
     }
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
+    }
+    pub fn counts(&self) -> CaptureCounts {
+        self.counts
     }
     pub fn get(&self, key: &str) -> Option<&Arc<HttpTransaction>> {
         self.by_key.get(key)
@@ -222,6 +339,10 @@ impl NetworkCapture {
         let previous = self.by_key.get(&key).cloned();
         let t = Arc::new(HttpTransaction::from_record(epoch, record, previous.as_deref(), detailed));
         self.by_key.insert(key.clone(), t.clone());
+        if let Some(p) = &previous {
+            self.counts.remove(p);
+        }
+        self.counts.add(&t);
         if previous.is_some() {
             if let Some(slot) = self.list.iter_mut().rev().find(|x| x.key == key) {
                 *slot = t.clone();
@@ -232,6 +353,7 @@ impl NetworkCapture {
             if self.list.len() > self.capacity {
                 let oldest = self.list.remove(0);
                 self.by_key.remove(&oldest.key);
+                self.counts.remove(&oldest);
             }
         }
         NetworkEvent::TransactionUpserted { session_id: self.session_id.clone(), transaction: t }
@@ -240,6 +362,7 @@ impl NetworkCapture {
     pub fn clear(&mut self) -> NetworkEvent {
         self.list.clear();
         self.by_key.clear();
+        self.counts = CaptureCounts::default();
         NetworkEvent::CaptureCleared { session_id: self.session_id.clone() }
     }
 }
@@ -294,9 +417,217 @@ fn content_type(headers: Option<&Headers>) -> String {
         .unwrap_or_default()
 }
 
+// --- SPEC-0027: HAR 1.2 and cURL ---
+
+/// Base64 (RFC 4648, padded) for HAR binary bodies.
+fn base64(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n =
+            (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            out.push(if i <= c.len() { char::from(A[(n >> (18 - 6 * i)) as usize & 63]) } else { '=' });
+        }
+    }
+    out
+}
+
+/// `2024-07-30T15:34:06.123Z` from microseconds since the Unix epoch (VM clock).
+fn iso8601(micros: Micros) -> String {
+    crate::shared_kernel::time::iso8601(micros.div_euclid(1000), 0)
+}
+
+fn har_headers(h: &Headers) -> serde_json::Value {
+    h.iter().flat_map(|(k, vs)| vs.iter().map(move |v| serde_json::json!({"name": k, "value": v}))).collect()
+}
+
+/// `text` (UTF-8) or base64 with `encoding`; a truncated body says so and keeps the full size.
+fn har_body(body: Option<&HttpBody>, mime: String, content: bool) -> serde_json::Value {
+    let mut o = serde_json::json!({"mimeType": mime});
+    let Some(b) = body else {
+        if content {
+            o["size"] = 0.into();
+        }
+        return o;
+    };
+    match std::str::from_utf8(&b.bytes) {
+        Ok(t) => o["text"] = t.into(),
+        Err(_) => {
+            o["text"] = base64(&b.bytes).into();
+            o["encoding"] = "base64".into();
+        }
+    }
+    if content {
+        o["size"] = b.full_length.into();
+    }
+    if b.truncated {
+        o["comment"] = "truncated".into();
+    }
+    o
+}
+
+/// HAR 1.2 document: one entry per transaction, in `start_time` order.
+pub fn to_har(transactions: &[Arc<HttpTransaction>], creator_version: &str) -> serde_json::Value {
+    let mut sorted: Vec<&HttpTransaction> = transactions.iter().map(AsRef::as_ref).collect();
+    sorted.sort_by_key(|t| t.start_time);
+    let entries: Vec<serde_json::Value> = sorted
+        .into_iter()
+        .map(|t| {
+            let time =
+                t.duration().filter(|_| t.status != TransactionStatus::Pending).map_or(-1.0, |d| d as f64 / 1000.0);
+            let mut request = serde_json::json!({
+                "method": t.method, "url": t.uri, "httpVersion": "HTTP/1.1", "cookies": [],
+                "headers": har_headers(&t.request_headers), "queryString": [], "headersSize": -1,
+                "bodySize": t.request_body.as_ref().map_or(0, |b| b.full_length),
+            });
+            if t.request_body.as_ref().is_some_and(|b| !b.bytes.is_empty()) {
+                request["postData"] = har_body(t.request_body.as_ref(), content_type(Some(&t.request_headers)), false);
+            }
+            let response_headers = t.response_headers.clone().unwrap_or_default();
+            let mut entry = serde_json::json!({
+                "startedDateTime": iso8601(t.start_time),
+                "time": time,
+                "request": request,
+                "response": {
+                    "status": if t.status == TransactionStatus::Pending { 0 } else { t.status_code.unwrap_or(0) },
+                    "statusText": "", "httpVersion": "HTTP/1.1", "cookies": [],
+                    "headers": har_headers(&response_headers),
+                    "content": har_body(t.response_body.as_ref(), content_type(Some(&response_headers)), true),
+                    "redirectURL": "", "headersSize": -1,
+                    "bodySize": t.response_size().map_or(-1, |n| n as i64),
+                },
+                "cache": {},
+                "timings": {"send": 0, "wait": time, "receive": 0},
+            });
+            if let Some(e) = &t.error {
+                entry["_error"] = e.clone().into();
+            }
+            entry
+        })
+        .collect();
+    serde_json::json!({"log": {"version": "1.2", "creator": {"name": "Flask", "version": creator_version}, "entries": entries}})
+}
+
+/// Single-quoted for a POSIX shell: `'` becomes `'\''`.
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// The request as a `curl` command: `-X` unless GET, one `-H` per header value in
+/// the order received, `--data-binary` for a text body; a binary body is left out with a comment.
+pub fn to_curl(t: &HttpTransaction) -> String {
+    let mut cmd = String::from("curl");
+    if !t.method.eq_ignore_ascii_case("GET") {
+        cmd.push_str(&format!(" -X {}", t.method.to_uppercase()));
+    }
+    cmd.push_str(&format!(" {}", shell_quote(&t.uri)));
+    for (name, values) in &t.request_headers {
+        for v in values {
+            cmd.push_str(&format!(" -H {}", shell_quote(&format!("{name}: {v}"))));
+        }
+    }
+    match t.request_body.as_ref().filter(|b| !b.bytes.is_empty()).map(|b| std::str::from_utf8(&b.bytes)) {
+        Some(Ok(text)) => cmd.push_str(&format!(" --data-binary {}", shell_quote(text))),
+        Some(Err(_)) => cmd.push_str(" # corpo binário omitido"),
+        None => {}
+    }
+    cmd
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tx(method: &str, start: Micros, end: Option<Micros>, code: Option<i64>) -> HttpTransaction {
+        let r = HttpRecord {
+            id: format!("{start}"),
+            method: method.into(),
+            uri: "https://api.test/x".into(),
+            start_time: start,
+            end_time: end,
+            status_code: code,
+            ..Default::default()
+        };
+        HttpTransaction::from_record(0, &r, None, true)
+    }
+
+    #[test]
+    fn spec_0027_ca_01_har_has_one_entry_per_transaction_in_start_order() {
+        let list: Vec<Arc<HttpTransaction>> = [3_000_000, 1_000_000, 2_000_000]
+            .into_iter()
+            .map(|s| Arc::new(tx("GET", s, Some(s + 5000), Some(200))))
+            .collect();
+        let har = to_har(&list, "0.1.0");
+        assert_eq!(har["log"]["version"], "1.2");
+        assert_eq!(har["log"]["creator"]["name"], "Flask");
+        let entries = har["log"]["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 3);
+        let starts: Vec<&str> = entries.iter().map(|e| e["startedDateTime"].as_str().unwrap()).collect();
+        assert_eq!(starts, ["1970-01-01T00:00:01.000Z", "1970-01-01T00:00:02.000Z", "1970-01-01T00:00:03.000Z"]);
+        assert_eq!(entries[0]["time"], 5.0);
+        assert_eq!(iso8601(1_722_353_646_123_000), "2024-07-30T15:34:06.123Z");
+    }
+
+    #[test]
+    fn spec_0027_ca_02_text_body_as_text_binary_as_base64() {
+        let mut t = tx("GET", 1, Some(2), Some(200));
+        t.response_headers = Some(vec![("content-type".into(), vec!["application/json".into()])]);
+        t.response_body = Some(HttpBody::capped(br#"{"a":1}"#));
+        let e = &to_har(&[Arc::new(t.clone())], "x")["log"]["entries"][0];
+        assert_eq!(e["response"]["content"]["text"], r#"{"a":1}"#);
+        assert_eq!(e["response"]["content"]["mimeType"], "application/json");
+        assert!(e["response"]["content"].get("encoding").is_none());
+        t.response_body = Some(HttpBody::capped(&[0xff, 0x00, 0x10]));
+        let e = &to_har(&[Arc::new(t)], "x")["log"]["entries"][0];
+        assert_eq!(
+            (e["response"]["content"]["text"].as_str(), e["response"]["content"]["encoding"].as_str()),
+            (Some("/wAQ"), Some("base64"))
+        );
+        assert_eq!(base64(b"hello"), "aGVsbG8=");
+    }
+
+    #[test]
+    fn spec_0027_ca_03_truncated_body_is_marked_with_its_full_size() {
+        let mut t = tx("GET", 1, Some(2), Some(200));
+        t.response_body = Some(HttpBody::capped(&vec![b'a'; MAX_BODY_BYTES + 10]));
+        let c = &to_har(&[Arc::new(t)], "x")["log"]["entries"][0]["response"]["content"];
+        assert_eq!(
+            (c["comment"].as_str(), c["size"].as_u64()),
+            (Some("truncated"), Some((MAX_BODY_BYTES + 10) as u64))
+        );
+    }
+
+    #[test]
+    fn spec_0027_ca_04_pending_transaction_has_status_0_and_time_minus_1() {
+        let e = &to_har(&[Arc::new(tx("GET", 1, None, None))], "x")["log"]["entries"][0];
+        assert_eq!((e["response"]["status"].as_i64(), e["time"].as_f64()), (Some(0), Some(-1.0)));
+    }
+
+    #[test]
+    fn spec_0027_ca_06_post_with_header_and_quoted_body() {
+        let mut t = tx("POST", 1, Some(2), Some(200));
+        t.uri = "URL".into();
+        t.request_headers = vec![("Content-Type".into(), vec!["application/json".into()])];
+        t.request_body = Some(HttpBody::capped(br#"{"a":"it's"}"#));
+        assert_eq!(
+            to_curl(&t),
+            r#"curl -X POST 'URL' -H 'Content-Type: application/json' --data-binary '{"a":"it'\''s"}'"#
+        );
+    }
+
+    #[test]
+    fn spec_0027_ca_07_get_without_body_has_no_method_or_data() {
+        let c = to_curl(&tx("GET", 1, Some(2), Some(200)));
+        assert_eq!(c, "curl 'https://api.test/x'");
+    }
+
+    #[test]
+    fn spec_0027_ca_08_binary_body_ends_with_a_comment() {
+        let mut t = tx("PUT", 1, Some(2), Some(200));
+        t.request_body = Some(HttpBody::capped(&[0xff, 0xfe]));
+        assert!(to_curl(&t).ends_with("# corpo binário omitido"));
+    }
 
     fn rec(id: &str, start: Micros) -> HttpRecord {
         HttpRecord {
@@ -383,5 +714,86 @@ mod tests {
         }
         assert_eq!(c.len(), 2000);
         assert!(c.get("0/0").is_none() && c.get("0/1").is_some());
+    }
+
+    fn record(id: &str, start: Micros, end: Option<Micros>, code: Option<i64>) -> HttpRecord {
+        HttpRecord {
+            id: id.into(),
+            method: "GET".into(),
+            uri: "https://api.test/x".into(),
+            start_time: start,
+            end_time: end,
+            status_code: code,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn spec_0028_ca_01_errors_count_4xx_5xx_and_failed_incrementally() {
+        let mut c = NetworkCapture::new(SessionId("s".into()));
+        c.upsert(0, &record("a", 0, Some(10), Some(200)), false);
+        c.upsert(0, &record("b", 1, Some(10), Some(404)), false);
+        c.upsert(0, &record("c", 2, Some(10), Some(500)), false);
+        c.upsert(0, &HttpRecord { error: Some("boom".into()), ..record("d", 3, None, None) }, false);
+        assert_eq!(c.counts().errors, 3);
+        // An update replaces the old contribution instead of adding a new one.
+        c.upsert(0, &record("b", 1, Some(10), Some(201)), false);
+        assert_eq!(c.counts().errors, 2);
+        c.clear();
+        assert_eq!(c.counts(), CaptureCounts::default());
+    }
+
+    #[test]
+    fn spec_0028_counts_follow_the_oldest_being_dropped() {
+        let mut c = NetworkCapture::with_capacity(SessionId("s".into()), 1);
+        c.upsert(0, &record("a", 0, Some(2_000_000), Some(500)), false);
+        assert_eq!(c.counts(), CaptureCounts { errors: 1, slow: 1 });
+        c.upsert(0, &record("b", 1, Some(10), Some(200)), false);
+        assert_eq!(c.counts(), CaptureCounts::default());
+    }
+
+    #[test]
+    fn spec_0028_ca_03_slow_means_more_than_one_second() {
+        assert!(tx("GET", 0, Some(1_000_001), Some(200)).is_slow());
+        assert!(!tx("GET", 0, Some(1_000_000), Some(200)).is_slow());
+        assert!(!tx("GET", 0, None, None).is_slow());
+    }
+
+    #[test]
+    fn spec_0028_ca_04_elapsed_spans_earliest_start_to_latest_end() {
+        let mut c = NetworkCapture::new(SessionId("s".into()));
+        c.upsert(0, &record("a", 0, Some(2_000_000), Some(200)), false);
+        c.upsert(
+            0,
+            &HttpRecord { content_length: Some(100), ..record("b", 1_000_000, Some(5_000_000), Some(200)) },
+            false,
+        );
+        c.upsert(0, &record("p", 0, None, None), false);
+        let s = CaptureSummary::new(&c, c.transactions());
+        assert_eq!(s.elapsed, Some(5_000_000));
+        assert_eq!((s.total, s.bytes), (3, 100));
+    }
+
+    #[test]
+    fn spec_0028_ca_05_type_drops_the_parameters() {
+        let mut t = tx("GET", 0, Some(1), Some(200));
+        assert_eq!(t.mime_type(), None);
+        t.response_headers = Some(vec![("Content-Type".into(), vec!["application/json; charset=utf-8".into()])]);
+        assert_eq!(t.mime_type().as_deref(), Some("application/json"));
+    }
+
+    #[test]
+    fn spec_0028_ca_06_sensitive_headers_are_masked() {
+        assert_eq!(mask_header("Authorization", "Bearer abc.def"), "Bearer ••••••");
+        assert_eq!(mask_header("cookie", "a=1"), "••••••");
+        assert_eq!(mask_header("X-API-KEY", "k"), "••••••");
+        assert_eq!(mask_header("Accept", "a=1"), "a=1");
+    }
+
+    #[test]
+    fn spec_0028_ca_08_curl_keeps_the_real_authorization() {
+        let mut t = tx("GET", 0, Some(1), Some(200));
+        t.request_headers = vec![("Authorization".into(), vec!["Bearer abc.def".into()])];
+        assert!(to_curl(&t).contains("Bearer abc.def"));
     }
 }

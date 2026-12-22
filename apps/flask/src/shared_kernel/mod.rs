@@ -1,5 +1,9 @@
 //! Tipos que todos os contextos compartilham. Nenhuma regra de negócio aqui.
+pub mod files;
 pub mod theme;
+pub mod time;
+
+pub use files::{AppendFile, AtomicFile, ExportFile, LocalAppendFile};
 
 use std::any::Any;
 use std::sync::Arc;

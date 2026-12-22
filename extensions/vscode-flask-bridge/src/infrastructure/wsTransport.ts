@@ -8,7 +8,7 @@ export const wsTransport: TransportFactory = (port, h) => {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/bridge`, { maxPayload: MAX_MESSAGE_BYTES });
   ws.on('open', () => h.onOpen());
   ws.on('message', (data) => h.onMessage(data.toString()));
-  ws.on('close', () => h.onClose());
+  ws.on('close', (code) => h.onClose(code));
   ws.on('error', () => {}); // 'close' follows; no details (never leak the token)
   return { send: (t) => ws.send(t), close: () => ws.close() };
 };

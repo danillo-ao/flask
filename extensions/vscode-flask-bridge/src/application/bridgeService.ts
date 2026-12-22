@@ -6,6 +6,10 @@ import type { IdeInfo, IdePort, Logger, StatusSink, Timers, Transport, Transport
 export const PROTOCOL_VERSION = 1;
 const ERR_BAD_TOKEN = -32001;
 const ERR_BAD_VERSION = -32002;
+const ERR_FOREIGN_FOLDER = -32020;
+const DEFAULT_LAUNCH = { type: 'dart', request: 'launch', name: 'Flutter' };
+/** Flask closed the link because the user asked ("Desconectar", SPEC-0023). */
+const CLOSE_BY_USER = 4000;
 const MIN_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 30000;
 const FILE_CHANGE_DEBOUNCE_MS = 200;
@@ -27,7 +31,7 @@ export class BridgeService {
   private transport?: Transport;
   private connecting = false;
   private connected = false;
-  private blocked = false; // -32002: wait for a new bridge.json or manual reconnect
+  private blocked = false; // -32002 or close 4000: wait for a new bridge.json or manual reconnect
   private retryHandle: unknown;
   private failures = 0;
   private nextId = 1;
@@ -66,7 +70,7 @@ export class BridgeService {
 
   onSessionStarted(s: DartSession): void {
     if (this.sessions.start(s)) {
-      this.notify('session.started', { sessionId: s.sessionId, name: s.name, workspaceFolder: s.workspaceFolder });
+      this.notify('session.started', { sessionId: s.sessionId, name: s.name, workspaceFolder: s.workspaceFolder, deviceName: s.deviceName });
     }
   }
 
@@ -123,7 +127,7 @@ export class BridgeService {
       transport = this.d.transport(info.port, {
         onOpen: () => this.sendHello(token),
         onMessage: (t) => this.onText(t),
-        onClose: () => this.onClosed(),
+        onClose: (code) => this.onClosed(code),
       });
     } catch (e) {
       this.d.logger.log(`connect failed: ${String(e)}`);
@@ -145,11 +149,13 @@ export class BridgeService {
         protocolVersion: PROTOCOL_VERSION,
         ide: { name: this.d.ideInfo.name, version: this.d.ideInfo.version },
         workspaceFolders: this.d.ideInfo.workspaceFolders(),
+        ...(this.d.ideInfo.extensionVersion ? { extensionVersion: this.d.ideInfo.extensionVersion } : {}),
       },
     });
   }
 
-  private onClosed(): void {
+  private onClosed(code?: number): void {
+    if (code === CLOSE_BY_USER) this.blocked = true;
     const wasConnected = this.connected;
     this.connected = false;
     this.connecting = false;
@@ -193,7 +199,11 @@ export class BridgeService {
     const isRequest = m.id !== undefined && m.id !== null;
     try {
       let result: unknown;
-      if (m.method === 'ide.listSessions') {
+      if (m.method === 'bridge.ping') {
+        result = { sentAt: (m.params as { sentAt?: unknown } | undefined)?.sentAt };
+      } else if (m.method === 'ide.startDebugging') {
+        result = { started: await this.startDebugging(m.params) };
+      } else if (m.method === 'ide.listSessions') {
         result = { sessions: this.sessions.list() };
       } else if (m.method === 'ide.openLocation') {
         const p = m.params as OpenLocationParams | undefined;
@@ -214,6 +224,16 @@ export class BridgeService {
       const err = e instanceof RpcError ? e : new RpcError(-32603, String(e));
       this.send({ jsonrpc: '2.0', id: m.id, error: { code: err.code, message: err.message } });
     }
+  }
+
+  /** As F5 (SPEC-0024): the first dart/launch configuration of the folder, else the default one. */
+  private async startDebugging(params: unknown): Promise<boolean> {
+    const folder = (params as { workspaceFolder?: unknown } | undefined)?.workspaceFolder;
+    if (typeof folder !== 'string') throw new RpcError(-32602, 'invalid params');
+    if (!this.d.ideInfo.workspaceFolders().includes(folder)) throw new RpcError(ERR_FOREIGN_FOLDER, 'folder not in this window');
+    const configs = await this.d.ide.launchConfigurations(folder);
+    const found = configs.find((c) => c.type === 'dart' && c.request === 'launch' && typeof c.name === 'string');
+    return this.d.ide.startDebugging(folder, found ? found.name! : DEFAULT_LAUNCH);
   }
 
   private notify(method: string, params: object): void {

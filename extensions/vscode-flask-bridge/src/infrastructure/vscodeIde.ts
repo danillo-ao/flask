@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
-import type { IdePort, StatusSink } from '../application/ports';
+import type { IdePort, LaunchConfiguration, StatusSink } from '../application/ports';
 
-export const vscodeIde: IdePort = {
+export const vscodeIde: Omit<IdePort, 'launchConfigurations' | 'startDebugging'> = {
   async readText(fileUri) {
     try {
       const bytes = await vscode.workspace.fs.readFile(vscode.Uri.parse(fileUri));
@@ -21,6 +21,18 @@ export const vscodeIde: IdePort = {
     await vscode.window.showTextDocument(uri, { selection: new vscode.Range(pos, pos) });
     vscode.window.activeTextEditor?.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
     return true;
+  },
+};
+
+export const vscodeLaunch: Pick<IdePort, 'launchConfigurations' | 'startDebugging'> = {
+  async launchConfigurations(folderUri) {
+    const configs = vscode.workspace.getConfiguration('launch', vscode.Uri.parse(folderUri)).get<unknown[]>('configurations');
+    return Array.isArray(configs) ? configs.filter((c): c is LaunchConfiguration => !!c && typeof c === 'object') : [];
+  },
+  async startDebugging(folderUri, config) {
+    const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.parse(folderUri));
+    if (!folder) return false;
+    return vscode.debug.startDebugging(folder, config as string | vscode.DebugConfiguration);
   },
 };
 

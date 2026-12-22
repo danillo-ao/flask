@@ -1,5 +1,7 @@
 //! Adaptadores da Bridge: servidor WebSocket, arquivo de descoberta e token.
-use super::application::{BridgeChannel, BridgeTransport, DiscoveryFileStore, IncomingChannel, TokenGenerator};
+use super::application::{
+    BridgeChannel, BridgeTransport, DiscoveryFileStore, IncomingChannel, ProjectFiles, TokenGenerator,
+};
 use async_trait::async_trait;
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
@@ -136,6 +138,10 @@ impl BridgeChannel for SocketChannel {
     async fn close(&self) {
         let _ = self.out.send(Outgoing::Close(CloseCode::Normal));
     }
+
+    async fn close_by_user(&self) {
+        let _ = self.out.send(Outgoing::Close(CloseCode::from(4000)));
+    }
 }
 
 /// `~/Library/Application Support/Flask/bridge.json`
@@ -189,6 +195,16 @@ impl DiscoveryFileStore for FileDiscoveryStore {
             }
         })
         .await;
+    }
+}
+
+/// Reads `pubspec.yaml` from local `file:` folders; never writes (SPEC-0024).
+pub struct LocalProjectFiles;
+
+impl ProjectFiles for LocalProjectFiles {
+    fn read_pubspec(&self, folder_uri: &str) -> Option<String> {
+        let url = url::Url::parse(folder_uri).ok().filter(|u| u.scheme() == "file")?;
+        std::fs::read_to_string(url.to_file_path().ok()?.join("pubspec.yaml")).ok()
     }
 }
 

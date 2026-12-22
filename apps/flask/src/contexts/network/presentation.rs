@@ -1,9 +1,13 @@
 //! Painel do inspetor de network (SPEC-0004 seção 8).
-use super::application::{NetworkAvailability, NetworkFilter, NetworkService, NetworkView, StatusClass};
-use super::domain::{Headers, HttpBody, HttpTransaction, Micros, TransactionStatus, classify_body, render_body};
+use super::application::{HarExport, NetworkAvailability, NetworkFilter, NetworkService, NetworkView, StatusClass};
+use super::domain::{
+    CaptureSummary, Headers, HttpBody, HttpTransaction, Micros, TransactionStatus, classify_body, is_sensitive_header,
+    mask_header, render_body, to_curl,
+};
 use crate::shared_kernel::{SessionId, theme};
 use chrono::TimeZone;
 use eframe::egui;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 pub const UNAVAILABLE: &str = "Network indisponível para este app";
@@ -11,14 +15,26 @@ pub const EMPTY: &str = "Aguardando requisições HTTP feitas com dart:io.";
 pub const NO_MATCH: &str = "Nenhuma requisição corresponde.";
 const UNSUPPORTED: &str = "Só aparecem requisições feitas com o HttpClient de dart:io (inclui http e dio). Clientes como cupertino_http e cronet_http, e a plataforma web, não passam por ele.";
 const METHODS: [&str; 5] = ["GET", "POST", "PUT", "DELETE", "PATCH"];
-const DETAIL_TABS: [&str; 6] = [
+const DETAIL_TABS: [&str; 7] = [
     "Geral",
     "Cabeçalhos da requisição",
     "Corpo da requisição",
     "Cabeçalhos da resposta",
     "Corpo da resposta",
     "Fases",
+    "cURL",
 ];
+/// "Copiado" stays this long on the cURL button.
+const COPIED_FOR: f64 = 2.0;
+
+/// Text next to "Exportar HAR" (SPEC-0027).
+pub fn har_status(e: &HarExport) -> String {
+    match e {
+        HarExport::Running { done, total } => format!("Exportando {done} de {total}…"),
+        HarExport::Done { path, .. } => format!("HAR gravado em {}", path.display()),
+        HarExport::Failed(reason) => format!("Falha ao exportar HAR: {reason}"),
+    }
+}
 
 pub fn format_duration(d: Option<Micros>) -> String {
     match d {
@@ -34,6 +50,44 @@ pub fn format_size(bytes: Option<usize>) -> String {
         Some(b) if b < 1024 => format!("{b} B"),
         Some(b) if b < 1024 * 1024 => format!("{:.1} KB", b as f64 / 1024.0),
         Some(b) => format!("{:.1} MB", b as f64 / 1024.0 / 1024.0),
+    }
+}
+
+/// "Tempo total 14,2 s · 1,6 MB transferidos" (SPEC-0028).
+pub fn summary_line(s: &CaptureSummary) -> String {
+    let elapsed = match s.elapsed {
+        None => "—".into(),
+        Some(d) if d < 1_000_000 => format!("{} ms", d / 1000),
+        Some(d) => format!("{:.1} s", d as f64 / 1_000_000.0).replace('.', ","),
+    };
+    let bytes = format_size(Some(usize::try_from(s.bytes).unwrap_or(usize::MAX))).replace('.', ",");
+    format!("Tempo total {elapsed} · {bytes} transferidos")
+}
+
+/// Sensitive headers the user chose to show; forgotten when the selected
+/// transaction changes (SPEC-0028 CA-07).
+#[derive(Default)]
+pub struct Revealed {
+    transaction: String,
+    headers: HashSet<String>,
+}
+
+impl Revealed {
+    fn follow(&mut self, transaction: &str) {
+        if self.transaction != transaction {
+            self.transaction = transaction.to_string();
+            self.headers.clear();
+        }
+    }
+    pub fn is_shown(&mut self, transaction: &str, header: &str) -> bool {
+        self.follow(transaction);
+        self.headers.contains(header)
+    }
+    pub fn toggle(&mut self, transaction: &str, header: &str) {
+        self.follow(transaction);
+        if !self.headers.remove(header) {
+            self.headers.insert(header.to_string());
+        }
     }
 }
 
@@ -75,13 +129,14 @@ fn method_color(m: &str) -> egui::Color32 {
     }
 }
 
-const SLOW: Micros = 1_000_000;
-
 #[derive(Default)]
 pub struct NetworkPanel {
     text: String,
     show_unsupported: bool,
     tab: usize,
+    /// When "Copiar" was clicked (egui time), for the 2 s "Copiado".
+    copied_at: Option<f64>,
+    revealed: Revealed,
 }
 
 impl NetworkPanel {
@@ -131,7 +186,26 @@ impl NetworkPanel {
                 let (svc, id) = (svc.clone(), id.clone());
                 tokio::spawn(async move { svc.clear(&id).await });
             }
+            let running = matches!(view.har_export, Some(HarExport::Running { .. }));
+            let export = egui::Button::new(egui::RichText::new("Exportar HAR").size(12.0));
+            if ui.add_enabled(!view.transactions.is_empty() && !running, export).clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("flask-requisicoes.har")
+                    .add_filter("HAR", &["har"])
+                    .save_file()
+            {
+                let (svc, id) = (svc.clone(), id.clone());
+                tokio::spawn(async move { svc.export_har(&id, path).await });
+            }
+            if let Some(e) = &view.har_export {
+                let color = if matches!(e, HarExport::Failed(_)) { theme::RED } else { theme::MUTED };
+                ui.label(theme::small(har_status(e)).color(color));
+            }
             ui.add_space(4.0);
+            let all = !filter.only_errors && !filter.only_slow;
+            if theme::chip(ui, format!("Todas {}", view.summary.total), all) {
+                (filter.only_errors, filter.only_slow) = (false, false);
+            }
             for m in METHODS {
                 let on = filter.methods.contains(m);
                 if theme::chip(ui, m, on) {
@@ -141,6 +215,12 @@ impl NetworkPanel {
                         filter.methods.insert(m.to_string())
                     };
                 }
+            }
+            if theme::chip(ui, format!("Erros {}", view.summary.errors), filter.only_errors) {
+                filter.only_errors = !filter.only_errors;
+            }
+            if theme::chip(ui, format!("Lentas >1 s {}", view.summary.slow), filter.only_slow) {
+                filter.only_slow = !filter.only_slow;
             }
             for c in StatusClass::ALL {
                 let on = filter.status_classes.contains(&c);
@@ -174,6 +254,9 @@ impl NetworkPanel {
             ui.vertical_centered(|ui| self.unsupported(ui));
             return;
         }
+        egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 8, bottom: 4 }).show(ui, |ui| {
+            ui.label(theme::small(summary_line(&view.summary)).color(theme::MUTED));
+        });
         egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
             self.table(ui, svc, id, &view.transactions, view.selected.as_ref().map(|s| s.key.as_str()));
         });
@@ -199,11 +282,12 @@ impl NetworkPanel {
             .column(Column::exact(64.0))
             .column(Column::remainder().clip(true))
             .column(Column::exact(64.0))
+            .column(Column::exact(140.0).clip(true))
             .column(Column::exact(80.0))
             .column(Column::exact(80.0))
             .column(Column::exact(72.0))
             .header(32.0, |mut h| {
-                for t in ["Método", "URL", "Status", "Tamanho", "Tempo", "Hora"] {
+                for t in ["Método", "URL", "Status", "Tipo", "Tamanho", "Tempo", "Hora"] {
                     h.col(|ui| head(ui, t));
                 }
             })
@@ -211,7 +295,7 @@ impl NetworkPanel {
                 body.rows(theme::ROW_HEIGHT, rows.len(), |mut row| {
                     let t = &rows[row.index()];
                     row.set_selected(selected == Some(t.key.as_str()));
-                    let slow = t.duration().is_some_and(|d| d > SLOW);
+                    let slow = t.is_slow();
                     row.col(|ui| {
                         ui.label(theme::mono(&t.method).color(method_color(&t.method)));
                     });
@@ -220,6 +304,10 @@ impl NetworkPanel {
                     });
                     row.col(|ui| {
                         ui.label(theme::mono(status_label(t)).color(status_color(t)));
+                    });
+                    row.col(|ui| {
+                        let ty = t.mime_type().unwrap_or_else(|| "—".into());
+                        ui.add(egui::Label::new(theme::mono(ty).color(theme::TEXT_SOFT)).truncate());
                     });
                     row.col(|ui| {
                         ui.label(theme::mono(format_size(t.response_size())));
@@ -269,14 +357,33 @@ impl NetworkPanel {
                 ui.set_min_size(ui.available_size());
                 egui::ScrollArea::both().auto_shrink([false; 2]).show(ui, |ui| match self.tab {
                     0 => general(ui, t),
-                    1 => headers(ui, Some(&t.request_headers)),
+                    1 => headers(ui, Some(&t.request_headers), &mut self.revealed, &t.key, "req"),
                     2 => body(ui, t.request_body.as_ref(), Some(&t.request_headers)),
-                    3 => headers(ui, t.response_headers.as_ref()),
+                    3 => headers(ui, t.response_headers.as_ref(), &mut self.revealed, &t.key, "resp"),
                     4 => body(ui, t.response_body.as_ref(), t.response_headers.as_ref()),
-                    _ => phases(ui, t),
+                    5 => phases(ui, t),
+                    _ => self.curl(ui, t),
                 });
             });
         });
+    }
+}
+
+impl NetworkPanel {
+    fn curl(&mut self, ui: &mut egui::Ui, t: &HttpTransaction) {
+        let cmd = to_curl(t);
+        let now = ui.input(|i| i.time);
+        let copied = self.copied_at.is_some_and(|at| now - at < COPIED_FOR);
+        let (label, icon) = if copied { ("Copiado", theme::Icon::Check) } else { ("Copiar", theme::Icon::Layers) };
+        if theme::icon_button(ui, icon, label).clicked() {
+            ui.ctx().copy_text(cmd.clone());
+            self.copied_at = Some(now);
+        }
+        if copied {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        ui.add_space(6.0);
+        ui.add(egui::Label::new(theme::mono(cmd)).wrap());
     }
 }
 
@@ -319,13 +426,26 @@ fn phases(ui: &mut egui::Ui, t: &HttpTransaction) {
     });
 }
 
-fn headers(ui: &mut egui::Ui, h: Option<&Headers>) {
+fn headers(ui: &mut egui::Ui, h: Option<&Headers>, revealed: &mut Revealed, tx: &str, side: &str) {
     match h {
         Some(h) if !h.is_empty() => {
-            egui::Grid::new("net_headers").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+            egui::Grid::new("net_headers").num_columns(3).spacing([16.0, 6.0]).show(ui, |ui| {
                 for (k, v) in h {
+                    let value = v.join(", ");
                     ui.label(theme::mono(k).color(theme::BLUE));
-                    ui.label(theme::mono(v.join(", ")));
+                    if is_sensitive_header(k) {
+                        let id = format!("{side}:{}", k.to_lowercase());
+                        let shown = revealed.is_shown(tx, &id);
+                        ui.label(theme::mono(if shown { value } else { mask_header(k, &value) }));
+                        // shortcut: text toggle until the Hugeicons "view"/"view-off" icons are added to assets/icons.
+                        let label = if shown { "Ocultar" } else { "Mostrar" };
+                        if ui.add(egui::Button::new(theme::small(label)).frame(false)).clicked() {
+                            revealed.toggle(tx, &id);
+                        }
+                    } else {
+                        ui.label(theme::mono(value));
+                        ui.label("");
+                    }
                     ui.end_row();
                 }
             });
@@ -372,5 +492,29 @@ mod tests {
         assert_eq!(format_size(Some(512)), "512 B");
         assert_eq!(format_size(Some(2048)), "2.0 KB");
         assert_eq!(host_path("http://api.test/v1/x?q=1"), "api.test/v1/x");
+    }
+
+    #[test]
+    fn spec_0028_ca_04_summary_line() {
+        let s = CaptureSummary { elapsed: Some(14_200_000), bytes: 1_677_722, ..Default::default() };
+        assert_eq!(summary_line(&s), "Tempo total 14,2 s · 1,6 MB transferidos");
+        assert_eq!(summary_line(&CaptureSummary::default()), "Tempo total — · 0 B transferidos");
+    }
+
+    #[test]
+    fn spec_0028_ca_07_revealed_header_hides_again_on_another_transaction() {
+        let mut r = Revealed::default();
+        assert!(!r.is_shown("0/1", "req:authorization"));
+        r.toggle("0/1", "req:authorization");
+        assert!(r.is_shown("0/1", "req:authorization"));
+        assert!(!r.is_shown("0/2", "req:authorization"));
+        assert!(!r.is_shown("0/1", "req:authorization"));
+    }
+
+    #[test]
+    fn spec_0027_har_status_texts() {
+        assert_eq!(har_status(&HarExport::Running { done: 2, total: 5 }), "Exportando 2 de 5…");
+        let done = HarExport::Done { path: "/tmp/a.har".into(), count: 5 };
+        assert_eq!(har_status(&done), "HAR gravado em /tmp/a.har");
     }
 }

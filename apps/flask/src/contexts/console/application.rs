@@ -1,17 +1,35 @@
 //! Casos de uso do debug console (SPEC-0003, SPEC-0011).
 use super::domain::{
-    ConsoleLog, Evaluation, EvaluationState, LogEntry, LogLevel, LogRecord, LogSource, StackFrame, StructuredValue,
+    ConsoleEvent, ConsoleLog, Evaluation, EvaluationState, LevelBand, LogEntry, LogFileFormat, LogFileSink, LogLevel,
+    LogRecord, LogSource, StackFrame, StructuredValue,
 };
 use crate::contexts::bridge::public::BridgeEvent;
 use crate::contexts::session::public::SessionEvent;
-use crate::shared_kernel::{EventBus, IsolateRef, SessionId, as_event};
+use crate::shared_kernel::{AppendFile, EventBus, ExportFile, IsolateRef, SessionId, as_event};
 use async_trait::async_trait;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::Write;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 pub const MAX_EVALUATION_HISTORY: usize = 100;
+/// Most entries written to disk in one batch.
+const MAX_WRITE_BATCH: usize = 4096;
+
+/// Progress of "Exportar" (SPEC-0029).
+#[derive(Clone, Debug, PartialEq)]
+pub enum LogExport {
+    Running,
+    Done { path: PathBuf, count: usize },
+    Failed(String),
+}
+
+/// Offset of the local time zone now, for the timestamps written to files.
+fn local_offset() -> i32 {
+    chrono::Local::now().offset().local_minus_utc()
+}
 
 pub enum EvaluationOutcome {
     Succeeded(String),
@@ -101,6 +119,13 @@ pub struct ConsoleView {
     pub exited_isolates: HashSet<String>,
     /// Logger names seen in the session.
     pub loggers: Vec<String>,
+    /// Retained entries per level band, in `LevelBand::ALL` order (SPEC-0030).
+    pub band_counts: Vec<(LevelBand, usize)>,
+    /// Retained entries per logger name.
+    pub logger_counts: HashMap<String, usize>,
+    /// "Salvar em disco" of this session, also after it stopped.
+    pub log_file: Option<LogFileSink>,
+    pub export: Option<LogExport>,
 }
 
 /// State of an on-demand object expansion (SPEC-0011 section 6).
@@ -130,17 +155,75 @@ struct Console {
     loggers: BTreeSet<String>,
     /// Keyed by (isolate id, object id).
     expansions: HashMap<(String, String), Expansion>,
+    log_file: Option<LogFileLink>,
+    export: Option<LogExport>,
+}
+
+/// The session's sink and the queue of its writer thread; `queue` is
+/// dropped when the sink closes, which ends the thread.
+struct LogFileLink {
+    sink: Arc<Mutex<LogFileSink>>,
+    queue: Option<std::sync::mpsc::Sender<Arc<LogEntry>>>,
+}
+
+impl LogFileLink {
+    fn close(&mut self) -> Option<ConsoleEvent> {
+        self.queue = None;
+        self.sink.lock().expect("sink poisoned").close()
+    }
+}
+
+/// Writes queued entries in batches, flushing after each one, until the
+/// queue closes, the sink stops or a write fails.
+fn write_log_file(
+    queue: std::sync::mpsc::Receiver<Arc<LogEntry>>,
+    mut out: Box<dyn Write + Send>,
+    sink: Arc<Mutex<LogFileSink>>,
+    bus: EventBus,
+) {
+    let format = sink.lock().expect("sink poisoned").format;
+    while let Ok(first) = queue.recv() {
+        let batch: Vec<_> = std::iter::once(first).chain(queue.try_iter().take(MAX_WRITE_BATCH - 1)).collect();
+        let offset = local_offset();
+        let text: String = batch.iter().map(|e| format.format(e, offset)).collect();
+        // Held during the write, so a close never sees a write after it.
+        let mut s = sink.lock().expect("sink poisoned");
+        if !s.is_active() {
+            return;
+        }
+        match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+            Ok(()) => s.record_written(batch.len() as u64),
+            Err(e) => {
+                let event = s.fail(e.to_string());
+                drop(s);
+                if let Some(e) = event {
+                    bus.publish(e);
+                }
+                return;
+            }
+        }
+    }
 }
 
 impl Console {
-    fn append(&mut self, record: LogRecord) -> super::domain::ConsoleEvent {
+    fn append(&mut self, record: LogRecord) -> ConsoleEvent {
         if !self.isolates.iter().any(|i| i.id == record.isolate_id) {
             self.isolates.push(IsolateRef { id: record.isolate_id.clone(), name: record.isolate.clone() });
         }
         if let Some(n) = &record.logger_name {
             self.loggers.insert(n.clone());
         }
-        self.log.append(record)
+        let event = self.log.append(record);
+        if let (ConsoleEvent::LogEntryAppended { entry, .. }, Some(queue)) =
+            (&event, self.log_file.as_ref().and_then(|l| l.queue.as_ref()))
+        {
+            let _ = queue.send(entry.clone()); // the writer is gone only after the sink stopped
+        }
+        event
+    }
+
+    fn close_log_file(&mut self) -> Option<ConsoleEvent> {
+        self.log_file.as_mut().and_then(LogFileLink::close)
     }
 }
 
@@ -155,13 +238,20 @@ struct State {
 // each); drop them when Session publishes an eviction event.
 pub struct ConsoleService {
     gateway: Arc<dyn ConsoleGateway>,
+    export_file: Arc<dyn ExportFile>,
+    append_file: Arc<dyn AppendFile>,
     bus: EventBus,
     state: Mutex<State>,
 }
 
 impl ConsoleService {
-    pub fn new(gateway: Arc<dyn ConsoleGateway>, bus: EventBus) -> Arc<Self> {
-        Arc::new(Self { gateway, bus, state: Mutex::default() })
+    pub fn new(
+        gateway: Arc<dyn ConsoleGateway>,
+        export_file: Arc<dyn ExportFile>,
+        append_file: Arc<dyn AppendFile>,
+        bus: EventBus,
+    ) -> Arc<Self> {
+        Arc::new(Self { gateway, export_file, append_file, bus, state: Mutex::default() })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -188,8 +278,14 @@ impl ConsoleService {
                         }
                     }
                     Some(SessionEvent::Disconnected { session_id }) => {
-                        if let Some(t) = this.lock().consoles.get_mut(session_id).and_then(|c| c.collecting.take()) {
-                            t.abort();
+                        let closed = this.lock().consoles.get_mut(session_id).and_then(|c| {
+                            if let Some(t) = c.collecting.take() {
+                                t.abort();
+                            }
+                            c.close_log_file()
+                        });
+                        if let Some(e) = closed {
+                            this.bus.publish(e);
                         }
                     }
                     _ => {}
@@ -235,6 +331,8 @@ impl ConsoleService {
                 exited: HashSet::new(),
                 loggers: BTreeSet::new(),
                 expansions: HashMap::new(),
+                log_file: None,
+                export: None,
             },
         );
     }
@@ -250,6 +348,10 @@ impl ConsoleService {
             isolates: c.isolates.clone(),
             exited_isolates: c.exited.clone(),
             loggers: c.loggers.iter().cloned().collect(),
+            band_counts: LevelBand::ALL.iter().map(|b| (*b, c.log.band_count(*b))).collect(),
+            logger_counts: c.log.logger_counts().clone(),
+            log_file: c.log_file.as_ref().map(|l| l.sink.lock().expect("sink poisoned").clone()),
+            export: c.export.clone(),
         }
     }
 
@@ -308,6 +410,67 @@ impl ConsoleService {
         });
         if let Some(e) = event {
             self.bus.publish(e);
+        }
+    }
+
+    /// "Salvar em disco" on: every new entry of `id` is appended to `path`.
+    /// Replaces the session's previous sink.
+    pub fn start_log_file(&self, id: &SessionId, path: PathBuf) {
+        let mut events = vec![];
+        {
+            let mut s = self.lock();
+            let Some(c) = s.consoles.get_mut(id) else { return };
+            events.extend(c.close_log_file());
+            let (mut sink, started) = LogFileSink::new(id.clone(), path.clone());
+            c.log_file = Some(match self.append_file.open(&path) {
+                Ok(out) => {
+                    events.push(started);
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let sink = Arc::new(Mutex::new(sink));
+                    let (shared, bus) = (sink.clone(), self.bus.clone());
+                    std::thread::spawn(move || write_log_file(rx, out, shared, bus));
+                    LogFileLink { sink, queue: Some(tx) }
+                }
+                Err(reason) => {
+                    events.extend(sink.fail(reason));
+                    LogFileLink { sink: Arc::new(Mutex::new(sink)), queue: None }
+                }
+            });
+        }
+        for e in events {
+            self.bus.publish(e);
+        }
+    }
+
+    /// "Salvar em disco" off.
+    pub fn stop_log_file(&self, id: &SessionId) {
+        let event = self.lock().consoles.get_mut(id).and_then(Console::close_log_file);
+        if let Some(e) = event {
+            self.bus.publish(e);
+        }
+    }
+
+    /// "Exportar": writes the visible entries to `path`, whole or not at all.
+    pub async fn export(&self, id: &SessionId, path: PathBuf) {
+        let entries = {
+            let mut s = self.lock();
+            let Some(c) = s.consoles.get_mut(id) else { return };
+            c.export = Some(LogExport::Running);
+            c.log.entries().filter(|e| c.filter.matches(e)).cloned().collect::<Vec<_>>()
+        };
+        let (file, to, count) = (self.export_file.clone(), path.clone(), entries.len());
+        let written = tokio::task::spawn_blocking(move || {
+            let (format, offset) = (LogFileFormat::of(&to), local_offset());
+            let text: String = entries.iter().map(|e| format.format(e, offset)).collect();
+            file.write(&to, text.as_bytes())
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        if let Some(c) = self.lock().consoles.get_mut(id) {
+            c.export = Some(match written {
+                Ok(()) => LogExport::Done { path, count },
+                Err(reason) => LogExport::Failed(reason),
+            });
         }
     }
 

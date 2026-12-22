@@ -3,6 +3,14 @@ export interface DartSession {
   name: string;
   workspaceFolder?: string;
   vmServiceUri?: string;
+  /** `configuration.deviceName` of the dart session; absent when VS Code did not set it (SPEC-0026). */
+  deviceName?: string;
+}
+
+/** The device name of a debug configuration, or undefined when missing or blank. */
+export function deviceNameOf(configuration: unknown): string | undefined {
+  const d = (configuration as { deviceName?: unknown } | null | undefined)?.deviceName;
+  return typeof d === 'string' && d.trim().length > 0 ? d : undefined;
 }
 
 /** In-memory registry of active `dart` debug sessions (kept even with Flask down). */

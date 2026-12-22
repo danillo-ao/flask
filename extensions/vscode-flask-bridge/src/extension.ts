@@ -1,13 +1,15 @@
 import * as vscode from 'vscode';
 import { BridgeService } from './application/bridgeService';
+import { deviceNameOf } from './domain/sessions';
 import { fsDiscovery, watchDiscovery } from './infrastructure/discoveryFile';
-import { createStatusBar, vscodeIde } from './infrastructure/vscodeIde';
+import { createStatusBar, vscodeIde, vscodeLaunch } from './infrastructure/vscodeIde';
 import { wsTransport } from './infrastructure/wsTransport';
 
 const toSession = (s: vscode.DebugSession) => ({
   sessionId: s.id,
   name: s.name,
   workspaceFolder: s.workspaceFolder?.uri.toString(),
+  deviceName: deviceNameOf(s.configuration),
 });
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -17,10 +19,11 @@ export function activate(context: vscode.ExtensionContext): void {
     discovery: fsDiscovery,
     transport: wsTransport,
     timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout) },
-    ide: vscodeIde,
+    ide: { ...vscodeIde, ...vscodeLaunch },
     ideInfo: {
       name: vscode.env.appName,
       version: vscode.version,
+      extensionVersion: String(context.extension.packageJSON.version ?? ''),
       workspaceFolders: () => (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.toString()),
     },
     status,

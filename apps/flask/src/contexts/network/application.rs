@@ -1,14 +1,27 @@
 //! Casos de uso do inspetor de network (SPEC-0004).
-use super::domain::{HttpRecord, HttpTransaction, Micros, NetworkCapture, TransactionStatus};
+use super::domain::{
+    CaptureSummary, HttpRecord, HttpTransaction, Micros, NetworkCapture, NetworkEvent, TransactionStatus, to_har,
+};
 use crate::contexts::session::public::SessionEvent;
-use crate::shared_kernel::{EventBus, IsolateRef, SessionId, as_event};
+use crate::shared_kernel::{EventBus, ExportFile, IsolateRef, SessionId, as_event};
 use async_trait::async_trait;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::{AbortHandle, JoinHandle};
 
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// At most this many `getHttpProfileRequest` at once during a HAR export (SPEC-0027).
+const HAR_DETAIL_CONCURRENCY: usize = 4;
+
+/// Progress and outcome of "Exportar HAR".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HarExport {
+    Running { done: usize, total: usize },
+    Done { path: PathBuf, count: usize },
+    Failed(String),
+}
 
 pub struct HttpProfileUpdate {
     /// Transactions new or changed since the requested moment.
@@ -75,6 +88,9 @@ pub struct NetworkFilter {
     pub text: String,
     pub methods: HashSet<String>,
     pub status_classes: HashSet<StatusClass>,
+    /// SPEC-0028: only errors; with `only_slow`, both must hold.
+    pub only_errors: bool,
+    pub only_slow: bool,
 }
 
 impl NetworkFilter {
@@ -83,6 +99,9 @@ impl NetworkFilter {
             return false;
         }
         if !self.methods.is_empty() && !self.methods.contains(&t.method.to_uppercase()) {
+            return false;
+        }
+        if (self.only_errors && !t.is_error()) || (self.only_slow && !t.is_slow()) {
             return false;
         }
         self.status_classes.is_empty() || StatusClass::of(t).is_some_and(|c| self.status_classes.contains(&c))
@@ -106,6 +125,8 @@ pub struct NetworkView {
     pub availability: NetworkAvailability,
     pub filter: NetworkFilter,
     pub selected: Option<Arc<HttpTransaction>>,
+    pub har_export: Option<HarExport>,
+    pub summary: CaptureSummary,
 }
 
 struct Net {
@@ -119,6 +140,7 @@ struct Net {
     timer: Option<AbortHandle>,
     polling: bool,
     connected: bool,
+    har_export: Option<HarExport>,
 }
 
 type Nets = Mutex<HashMap<SessionId, Net>>;
@@ -128,14 +150,20 @@ type Nets = Mutex<HashMap<SessionId, Net>>;
 // each); drop them when Session publishes an eviction event.
 pub struct NetworkService {
     gateway: Arc<dyn NetworkGateway>,
+    file: Arc<dyn ExportFile>,
     bus: EventBus,
     poll_interval: Duration,
     nets: Nets,
 }
 
 impl NetworkService {
-    pub fn new(gateway: Arc<dyn NetworkGateway>, bus: EventBus, poll_interval: Duration) -> Arc<Self> {
-        Arc::new(Self { gateway, bus, poll_interval, nets: Mutex::default() })
+    pub fn new(
+        gateway: Arc<dyn NetworkGateway>,
+        file: Arc<dyn ExportFile>,
+        bus: EventBus,
+        poll_interval: Duration,
+    ) -> Arc<Self> {
+        Arc::new(Self { gateway, file, bus, poll_interval, nets: Mutex::default() })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Net>> {
@@ -201,6 +229,7 @@ impl NetworkService {
                 timer: None,
                 polling: false,
                 connected: true,
+                har_export: None,
             },
         );
         self.spawn_set_up(id.clone(), main.id.clone());
@@ -286,13 +315,90 @@ impl NetworkService {
     pub fn view(&self, id: &SessionId) -> NetworkView {
         let nets = self.lock();
         let Some(n) = nets.get(id) else { return NetworkView::default() };
+        let transactions: Vec<_> = n.capture.transactions().iter().filter(|t| n.filter.matches(t)).cloned().collect();
         NetworkView {
-            transactions: n.capture.transactions().iter().filter(|t| n.filter.matches(t)).cloned().collect(),
+            summary: CaptureSummary::new(&n.capture, &transactions),
+            transactions,
             total_count: n.capture.len(),
             recording: n.capture.recording(),
             availability: n.availability,
             filter: n.filter.clone(),
             selected: n.selected_key.as_deref().and_then(|k| n.capture.get(k)).cloned(),
+            har_export: n.har_export.clone(),
+        }
+    }
+
+    /// "Exportar HAR": loads the missing details of the filtered transactions
+    /// (at most 4 at a time), then writes the whole HAR to `path` or nothing.
+    pub async fn export_har(self: &Arc<Self>, id: &SessionId, path: PathBuf) {
+        let (isolate_id, epoch, keys, missing) = {
+            let mut nets = self.lock();
+            let Some(n) = nets.get_mut(id) else { return };
+            if matches!(n.har_export, Some(HarExport::Running { .. })) {
+                return;
+            }
+            let list: Vec<Arc<HttpTransaction>> =
+                n.capture.transactions().iter().filter(|t| n.filter.matches(t)).cloned().collect();
+            // Details of an earlier isolate can no longer be asked for: they go as they are.
+            let missing: Vec<String> = list
+                .iter()
+                .filter(|t| !t.detail_loaded && t.status != TransactionStatus::Pending && t.epoch == n.epoch)
+                .map(|t| t.id.clone())
+                .collect();
+            n.har_export = Some(HarExport::Running { done: 0, total: list.len() });
+            (n.main.id.clone(), n.epoch, list.iter().map(|t| t.key.clone()).collect::<Vec<_>>(), missing)
+        };
+        let total = keys.len();
+        let limit = Arc::new(tokio::sync::Semaphore::new(HAR_DETAIL_CONCURRENCY));
+        let mut fetches = tokio::task::JoinSet::new();
+        for http_id in missing {
+            let (this, id, isolate_id, limit) = (self.clone(), id.clone(), isolate_id.clone(), limit.clone());
+            fetches.spawn(async move {
+                let _permit = limit.acquire_owned().await;
+                // A failure keeps the summary in the HAR.
+                if let Ok(Some(record)) = this.gateway.fetch_detail(&id, &isolate_id, &http_id).await
+                    && let Some(n) = this.lock().get_mut(&id)
+                {
+                    let e = n.capture.upsert(epoch, &record, true);
+                    this.bus.publish(e);
+                }
+            });
+        }
+        let pending = fetches.len();
+        let mut done = total - pending;
+        self.set_har_progress(id, done, total);
+        while fetches.join_next().await.is_some() {
+            done += 1;
+            self.set_har_progress(id, done, total);
+        }
+        let list: Vec<Arc<HttpTransaction>> = {
+            let nets = self.lock();
+            let Some(n) = nets.get(id) else { return };
+            keys.iter().filter_map(|k| n.capture.get(k).cloned()).collect()
+        };
+        let count = list.len();
+        let (file, to) = (self.file.clone(), path.clone());
+        let result = tokio::task::spawn_blocking(move || {
+            let bytes =
+                serde_json::to_vec_pretty(&to_har(&list, env!("CARGO_PKG_VERSION"))).map_err(|e| e.to_string())?;
+            file.write(&to, &bytes)
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        if let Some(n) = self.lock().get_mut(id) {
+            n.har_export = Some(match result {
+                Ok(()) => {
+                    self.bus.publish(NetworkEvent::HarExported { session_id: id.clone(), path: path.clone(), count });
+                    HarExport::Done { path, count }
+                }
+                Err(e) => HarExport::Failed(e),
+            });
+        }
+    }
+
+    fn set_har_progress(&self, id: &SessionId, done: usize, total: usize) {
+        if let Some(n) = self.lock().get_mut(id) {
+            n.har_export = Some(HarExport::Running { done, total });
         }
     }
 

@@ -1,5 +1,5 @@
 //! Casos de uso e portas do contexto Session.
-use super::domain::{BuildMode, DebugSession, DebugSessionState, SessionEvent, VmServiceUri};
+use super::domain::{BuildMode, DebugSession, DebugSessionState, SessionEvent, SessionTarget, VmServiceUri};
 use crate::contexts::bridge::public::BridgeEvent;
 use crate::shared_kernel::{EventBus, IsolateRef, SessionId, as_event};
 use async_trait::async_trait;
@@ -10,6 +10,7 @@ use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
 pub const MAX_RETAINED_DISCONNECTED: usize = 10;
+const FLUTTER_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A VM Service RPC failed.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +79,10 @@ pub struct VmHandshake {
     pub protocol_version: String,
     /// Non-system isolates from getVM, in start order.
     pub isolates: Vec<IsolateRef>,
+    /// `getVM.operatingSystem` (SPEC-0026).
+    pub operating_system: Option<String>,
+    /// `getVM.version`, raw.
+    pub dart_version: Option<String>,
 }
 
 /// Result of handshake steps 5-6 for the main isolate.
@@ -130,6 +135,7 @@ pub struct SessionView {
     pub failure_reason: Option<String>,
     pub isolates: Vec<IsolateRef>,
     pub main_isolate: Option<IsolateRef>,
+    pub target: SessionTarget,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -186,8 +192,8 @@ impl SessionService {
         tokio::spawn(async move {
             while let Some(ev) = sub.next().await {
                 match as_event::<BridgeEvent>(&ev) {
-                    Some(BridgeEvent::SessionStarted { session_id, name, workspace_folder }) => {
-                        this.on_started(session_id, name, workspace_folder);
+                    Some(BridgeEvent::SessionStarted { session_id, name, workspace_folder, device_name }) => {
+                        this.on_started(session_id, name, workspace_folder, device_name.as_deref());
                     }
                     Some(BridgeEvent::VmServiceUriReceived { session_id, uri }) => {
                         this.on_uri(session_id.clone(), uri);
@@ -241,7 +247,7 @@ impl SessionService {
         }
     }
 
-    fn on_started(&self, id: &SessionId, name: &str, folder: &Option<String>) {
+    fn on_started(&self, id: &SessionId, name: &str, folder: &Option<String>, device: Option<&str>) {
         let mut s = self.lock();
         if let Some(i) = s.find(id) {
             // A new IDE session never revives a disconnected one: replace it.
@@ -250,7 +256,8 @@ impl SessionService {
             }
             s.entries.remove(i);
         }
-        let session = DebugSession::new(id.clone(), name.to_string(), folder.clone());
+        let mut session = DebugSession::new(id.clone(), name.to_string(), folder.clone());
+        session.set_device_name(device);
         let event = session.discovered();
         s.entries.push(Entry { session, connection: None, tasks: vec![] });
         self.publish(vec![event]);
@@ -318,8 +325,13 @@ impl SessionService {
             return Some(connection);
         }
         let mode = if probe.debug_service_extensions { BuildMode::Debug } else { BuildMode::Profile };
-        let events = s.entries[i].session.connect(hs.protocol_version, hs.isolates, mode);
+        let session = &mut s.entries[i].session;
+        let mut events = session.connect(hs.protocol_version, hs.isolates, mode);
+        events.extend(session.resolve_vm(hs.operating_system.as_deref(), hs.dart_version.as_deref()));
         self.publish(events);
+        // Only after `Connected` is out: the Flutter version never delays it (SPEC-0026 CA-06).
+        let (this, sid, conn) = (self.clone(), id.clone(), connection.clone());
+        let flutter_task = tokio::spawn(async move { this.watch_flutter_version(&sid, conn.as_ref()).await });
         let (this, sid) = (self.clone(), id.clone());
         let mut rx = connection.isolate_events();
         let isolate_task = tokio::spawn(async move {
@@ -338,7 +350,7 @@ impl SessionService {
         });
         let entry = &mut s.entries[i];
         entry.connection = Some(connection);
-        entry.tasks = vec![isolate_task, closed_task];
+        entry.tasks = vec![isolate_task, closed_task, flutter_task];
         if s.active.is_none() {
             s.active = Some(id.clone());
         }
@@ -364,6 +376,38 @@ impl SessionService {
                 connection.close().await;
                 Err(e)
             }
+        }
+    }
+
+    /// Calls the method the `flutterVersion` service registered (now or later) once.
+    /// Without the service, or on failure, the version stays absent, silently.
+    async fn watch_flutter_version(&self, id: &SessionId, conn: &dyn VmServiceConnection) {
+        let mut rx = conn.events(); // before listening: the VM replays existing registrations
+        if conn.listen_stream("Service").await.is_err() {
+            return;
+        }
+        let method = loop {
+            match rx.recv().await {
+                Ok(StreamEvent { stream, event })
+                    if stream == "Service"
+                        && event["kind"] == "ServiceRegistered"
+                        && event["service"] == "flutterVersion" =>
+                {
+                    let Some(m) = event["method"].as_str() else { return };
+                    break m.to_string();
+                }
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => return,
+            }
+        };
+        let Ok(Ok(result)) = tokio::time::timeout(FLUTTER_VERSION_TIMEOUT, conn.call(&method, Map::new())).await else {
+            return;
+        };
+        let Some(version) = result["frameworkVersion"].as_str() else { return };
+        let mut s = self.lock();
+        if let Some(i) = s.find(id) {
+            let events = s.entries[i].session.resolve_flutter_version(version);
+            self.publish(events);
         }
     }
 
@@ -439,6 +483,7 @@ fn view(s: &DebugSession) -> SessionView {
         failure_reason: s.failure_reason().map(str::to_string),
         isolates: s.isolates(),
         main_isolate: s.main_isolate().cloned(),
+        target: s.target().clone(),
     }
 }
 

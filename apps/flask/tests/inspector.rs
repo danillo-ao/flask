@@ -5,9 +5,13 @@ use flask::contexts::bridge::public::BridgeEvent;
 use flask::contexts::inspector::application::{Fetch, InspectorService};
 use flask::contexts::inspector::infrastructure::VmInspectorGateway;
 use flask::contexts::inspector::public::InspectorEvent;
+use flask::contexts::performance::application::PerformanceService;
+use flask::contexts::performance::domain::Overlay;
+use flask::contexts::performance::infrastructure::VmPerformanceGateway;
+use flask::contexts::performance::public::RebuildCounts;
 use flask::contexts::session::application::{SessionService, SessionStatus, VmChannels};
 use flask::contexts::session::infrastructure::VmServiceGatewayImpl;
-use flask::shared_kernel::{EventBus, SessionId, as_event};
+use flask::shared_kernel::{AtomicFile, EventBus, SessionId, SourceLocation, as_event};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,6 +20,7 @@ use support::{FakeVm, isolate, wait_until};
 struct Rig {
     vm: FakeVm,
     insp: Arc<InspectorService>,
+    perf: Arc<PerformanceService>,
     events: Arc<Mutex<Vec<InspectorEvent>>>,
     bridge: Arc<Mutex<Vec<BridgeEvent>>>,
     id: SessionId,
@@ -61,13 +66,22 @@ async fn rig(new_tree_api: bool, debug: bool) -> Rig {
             "ext.flutter.inspector.screenshot" => ok(json!("iVBORw0KGgo=")),
             "ext.flutter.inspector.getSelectedSummaryWidget" => ok(tree()["children"][0].clone()),
             "ext.flutter.inspector.show" => ok(json!({"enabled": "true"})),
+            // Performance's switches (SPEC-0033): the answer echoes the asked state.
+            "ext.flutter.debugPaint" | "ext.flutter.inspector.trackRebuildDirtyWidgets" => {
+                Some(Ok(json!({"type": "_extensionType", "method": m, "enabled": p.get("enabled").cloned().unwrap_or(json!("false"))})))
+            }
             m if m.starts_with("ext.flutter.inspector.") => ok(json!(true)),
             _ => None,
         }
     });
     let sessions = SessionService::new(Arc::new(VmServiceGatewayImpl::default()), bus.clone(), Duration::from_secs(5));
     let channels: Arc<dyn VmChannels> = sessions.clone();
-    let insp = InspectorService::new(Arc::new(VmInspectorGateway::new(channels)), bus.clone());
+    let perf = PerformanceService::new(
+        Arc::new(VmPerformanceGateway::new(channels.clone())),
+        Arc::new(AtomicFile),
+        bus.clone(),
+    );
+    let insp = InspectorService::new(Arc::new(VmInspectorGateway::new(channels)), perf.clone(), bus.clone());
     let (events, bridge) = (Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(vec![])));
     let mut sub = bus.subscribe();
     let (e, b) = (events.clone(), bridge.clone());
@@ -83,14 +97,20 @@ async fn rig(new_tree_api: bool, debug: bool) -> Rig {
     });
     sessions.start();
     insp.start();
+    perf.start();
     let id = SessionId("a".into());
-    bus.publish(BridgeEvent::SessionStarted { session_id: id.clone(), name: "a".into(), workspace_folder: None });
+    bus.publish(BridgeEvent::SessionStarted {
+        session_id: id.clone(),
+        name: "a".into(),
+        workspace_folder: None,
+        device_name: None,
+    });
     bus.publish(BridgeEvent::VmServiceUriReceived { session_id: id.clone(), uri: vm.uri.clone() });
     wait_until("connected", || async {
         sessions.current().sessions.first().is_some_and(|s| s.status == SessionStatus::Connected)
     })
     .await;
-    let r = Rig { vm, insp, events, bridge, id };
+    let r = Rig { vm, insp, perf, events, bridge, id };
     if debug {
         wait_until("tree", || async { r.insp.view(&r.id).root.is_some() }).await;
         wait_until("listening", || async { r.vm.calls_of("streamListen").iter().any(|c| c["streamId"] == "Debug") })
@@ -243,7 +263,7 @@ async fn sample_app_session(patience: Duration) -> (Arc<SessionService>, Arc<Ins
     let bus = EventBus::default();
     let sessions = SessionService::new(Arc::new(VmServiceGatewayImpl::default()), bus.clone(), Duration::from_secs(5));
     let channels: Arc<dyn VmChannels> = sessions.clone();
-    let insp = InspectorService::new(Arc::new(VmInspectorGateway::new(channels)), bus.clone());
+    let insp = InspectorService::new(Arc::new(VmInspectorGateway::new(channels)), Arc::new(NoRebuilds), bus.clone());
     sessions.start();
     insp.start();
     let id = SessionId("sample_app".into());
@@ -251,6 +271,7 @@ async fn sample_app_session(patience: Duration) -> (Arc<SessionService>, Arc<Ins
         session_id: id.clone(),
         name: "sample_app".into(),
         workspace_folder: None,
+        device_name: None,
     });
     bus.publish(BridgeEvent::VmServiceUriReceived { session_id: id.clone(), uri });
     tokio::time::timeout(patience, async {
@@ -381,8 +402,81 @@ async fn spec_0020_ca_05_no_image_from_the_framework_fails_the_preview() {
     });
     r.insp.show_preview(&r.id).await;
     assert!(matches!(r.insp.view(&r.id).preview, Some(Fetch::Failed(_))));
-    assert_eq!(
-        flask::contexts::inspector::presentation::PREVIEW_UNAVAILABLE,
-        "Prévia indisponível para este widget."
+    assert_eq!(flask::contexts::inspector::presentation::PREVIEW_UNAVAILABLE, "Prévia indisponível para este widget.");
+}
+
+struct NoRebuilds;
+
+impl RebuildCounts for NoRebuilds {
+    fn rebuild_count(&self, _: &SessionId, _: &SourceLocation) -> Option<u64> {
+        None
+    }
+}
+
+#[tokio::test]
+async fn spec_0033_ca_01_the_inspector_asks_performance_instead_of_calling_the_extensions() {
+    let r = rig(true, true).await;
+    r.insp.set_debug_paint(&r.id, true);
+    r.insp.set_rebuild_counting(&r.id, true);
+    wait_until("requests", || async {
+        let e = r.events.lock().unwrap();
+        e.iter()
+            .any(|e| matches!(e, InspectorEvent::OverlayToggleRequested { overlay: Overlay::DebugPaint, on: true, .. }))
+            && e.iter().any(|e| matches!(e, InspectorEvent::RebuildCountingToggleRequested { on: true, .. }))
+    })
+    .await;
+    // Performance applies them and the switches follow its report.
+    wait_until("applied", || async {
+        let v = r.insp.view(&r.id);
+        v.debug_paint == Some(true) && v.rebuild_counting
+    })
+    .await;
+    // The inspector's own code never names those extensions.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/contexts/inspector");
+    for f in std::fs::read_dir(dir).unwrap() {
+        let text = std::fs::read_to_string(f.unwrap().path()).unwrap();
+        assert!(!text.contains("ext.flutter.debugPaint") && !text.contains("trackRebuildDirtyWidgets"));
+    }
+}
+
+#[tokio::test]
+async fn spec_0033_ca_02_debug_paint_switched_on_the_performance_screen_shows_on() {
+    let r = rig(true, true).await;
+    r.perf.set_overlay(&r.id, Overlay::DebugPaint, true).await;
+    wait_until("on", || async { r.insp.view(&r.id).debug_paint == Some(true) }).await;
+    r.perf.set_overlay(&r.id, Overlay::DebugPaint, false).await;
+    wait_until("off", || async { r.insp.view(&r.id).debug_paint == Some(false) }).await;
+}
+
+#[tokio::test]
+async fn spec_0033_ca_04_and_05_details_count_the_rebuilds_of_the_creation_location() {
+    let r = rig(true, true).await;
+    r.perf.set_rebuild_counting(&r.id, true).await;
+    wait_until("counting", || async { r.insp.view(&r.id).rebuild_counting }).await;
+    // MaterialApp was created at main.dart:12:5 (location id 7).
+    r.vm.push_event(
+        "Extension",
+        json!({"kind": "Extension", "extensionKind": "Flutter.RebuiltWidgets",
+        "extensionData": {"startTime": 0, "events": [7, 24], "newLocations": {"file:///p/lib/main.dart": [7, 12, 5]}}}),
     );
+    r.insp.select(&r.id, "inspector-1").await;
+    wait_until("24", || async { r.insp.view(&r.id).rebuild_count == Some(24) }).await;
+    r.perf.reset_rebuilds(&r.id);
+    assert_eq!(r.insp.view(&r.id).rebuild_count, Some(0));
+}
+
+#[test]
+fn spec_0033_ca_07_inspector_sees_performance_only_through_its_public_module() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/contexts/inspector");
+    for f in std::fs::read_dir(dir).unwrap() {
+        let path = f.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for layer in ["domain", "application", "infrastructure", "presentation"] {
+            assert!(
+                !text.contains(&format!("performance::{layer}")),
+                "{} imports performance::{layer}",
+                path.display()
+            );
+        }
+    }
 }

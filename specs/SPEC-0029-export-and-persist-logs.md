@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Status | Proposta |
+| Status | Implementada |
 | Contexto | Console |
 | Criada em | 2026-12-21 |
 | Depende de | SPEC-0003, SPEC-0011 |

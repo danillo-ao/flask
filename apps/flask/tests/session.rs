@@ -34,7 +34,12 @@ fn rig(timeout: Duration, observer: Option<Observer>) -> Rig {
 
 impl Rig {
     fn ide_session(&self, id: &str, uri: Option<&str>) {
-        self.bus.publish(BridgeEvent::SessionStarted { session_id: sid(id), name: id.into(), workspace_folder: None });
+        self.bus.publish(BridgeEvent::SessionStarted {
+            session_id: sid(id),
+            name: id.into(),
+            workspace_folder: None,
+            device_name: None,
+        });
         if let Some(u) = uri {
             self.bus.publish(BridgeEvent::VmServiceUriReceived { session_id: sid(id), uri: u.into() });
         }
@@ -224,4 +229,92 @@ async fn spec_0002_ca_12_only_the_ten_most_recent_disconnected_sessions_stay() {
     let names: Vec<_> = r.svc.current().sessions.iter().map(|s| s.name.clone()).collect();
     assert_eq!(names.len(), 10);
     assert_eq!(names.first().map(String::as_str), Some("s1"));
+}
+
+// --- SPEC-0026: dispositivo e versões da sessão ---
+
+fn target(r: &Rig) -> flask::contexts::session::domain::SessionTarget {
+    r.svc.current().sessions[0].target.clone()
+}
+
+/// The VM answers getVM with a platform and version, and the flutterVersion service method.
+fn vm_with_versions(vm: &FakeVm) {
+    vm.set_custom(|method, _| match method {
+        "getVM" => Some(Ok(json!({"type": "VM", "isolates": [isolate("isolates/1", "main")], "systemIsolates": [],
+            "operatingSystem": "android", "version": "3.5.0 (stable) (Tue Jul 30 15:34:06 2024 +0000) on \"android_arm64\""}))),
+        "s0.flutterVersion" => Some(Ok(json!({"type": "Success", "frameworkVersion": "3.24.0"}))),
+        _ => None,
+    });
+}
+
+#[tokio::test]
+async fn spec_0026_ca_01_device_name_from_the_ide_reaches_the_session() {
+    let r = rig(Duration::from_secs(5), None);
+    r.bus.publish(BridgeEvent::SessionStarted {
+        session_id: sid("a"),
+        name: "a".into(),
+        workspace_folder: None,
+        device_name: Some("Pixel 8".into()),
+    });
+    wait_until("device", || async { r.svc.current().sessions.first().is_some_and(|s| s.target.device_name.is_some()) })
+        .await;
+    assert_eq!(target(&r).device_name.as_deref(), Some("Pixel 8"));
+}
+
+#[tokio::test]
+async fn spec_0026_ca_03_dart_version_and_platform_come_from_get_vm() {
+    let vm = FakeVm::start().await;
+    vm_with_versions(&vm);
+    let r = rig(Duration::from_secs(5), None);
+    r.ide_session("a", Some(&vm.uri));
+    r.wait_status("a", SessionStatus::Connected).await;
+    let t = target(&r);
+    assert_eq!((t.dart_version.as_deref(), t.operating_system.as_deref()), (Some("3.5.0"), Some("android")));
+}
+
+#[tokio::test]
+async fn spec_0026_ca_04_and_06_flutter_version_is_read_after_connected_when_the_service_registers() {
+    let vm = FakeVm::start().await;
+    vm_with_versions(&vm);
+    let connected_first = Arc::new(std::sync::Mutex::new(None::<bool>));
+    let svc_cell = Arc::new(std::sync::OnceLock::<Arc<SessionService>>::new());
+    let (flag, cell) = (connected_first.clone(), svc_cell.clone());
+    let observer: Observer = Arc::new(move |m| {
+        if m == "s0.flutterVersion" {
+            let connected = cell.get().is_some_and(|s| s.current().sessions[0].status == SessionStatus::Connected);
+            flag.lock().unwrap().get_or_insert(connected);
+        }
+    });
+    let r = rig(Duration::from_secs(5), Some(observer));
+    let _ = svc_cell.set(r.svc.clone());
+    r.ide_session("a", Some(&vm.uri));
+    r.wait_status("a", SessionStatus::Connected).await;
+    wait_until("listening to Service", || async {
+        vm.calls_of("streamListen").iter().any(|p| p["streamId"] == "Service")
+    })
+    .await;
+    assert!(target(&r).flutter_version.is_none());
+    vm.push_event(
+        "Service",
+        json!({"kind": "ServiceRegistered", "service": "flutterVersion", "method": "s0.flutterVersion"}),
+    );
+    wait_until("flutter version", || async { target(&r).flutter_version.is_some() }).await;
+    assert_eq!(target(&r).flutter_version.as_deref(), Some("3.24.0"));
+    assert_eq!(*connected_first.lock().unwrap(), Some(true), "Connected before any flutterVersion call");
+}
+
+#[tokio::test]
+async fn spec_0026_ca_05_without_the_service_flutter_stays_absent_silently() {
+    let vm = FakeVm::start().await;
+    vm_with_versions(&vm);
+    let r = rig(Duration::from_secs(5), None);
+    r.ide_session("a", Some(&vm.uri));
+    r.wait_status("a", SessionStatus::Connected).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let s = &r.svc.current().sessions[0];
+    assert_eq!(
+        (s.target.flutter_version.as_ref(), s.failure_reason.as_ref(), s.status),
+        (None, None, SessionStatus::Connected)
+    );
+    assert!(!vm.methods().iter().any(|m| m.contains("flutterVersion")));
 }

@@ -5,8 +5,10 @@ use crate::contexts::accessibility::presentation::AccessibilityPanel;
 use crate::contexts::app_size::application::AppSizeService;
 use crate::contexts::app_size::infrastructure::LocalSizeFileReader;
 use crate::contexts::app_size::presentation::AppSizePanel;
-use crate::contexts::bridge::application::BridgeService;
-use crate::contexts::bridge::infrastructure::{FileDiscoveryStore, SecureTokenGenerator, WebSocketBridgeTransport};
+use crate::contexts::bridge::application::{BridgeService, BridgeTiming, DebugLauncher};
+use crate::contexts::bridge::infrastructure::{
+    FileDiscoveryStore, LocalProjectFiles, SecureTokenGenerator, WebSocketBridgeTransport,
+};
 use crate::contexts::bridge::presentation as bridge_ui;
 use crate::contexts::call_stack::application::CallStackService;
 use crate::contexts::call_stack::infrastructure::VmCallStackGateway;
@@ -30,13 +32,13 @@ use crate::contexts::network::application::{NetworkService, POLL_INTERVAL};
 use crate::contexts::network::infrastructure::VmNetworkGateway;
 use crate::contexts::network::presentation::NetworkPanel;
 use crate::contexts::performance::application::PerformanceService;
-use crate::contexts::performance::infrastructure::{AtomicFile, VmPerformanceGateway};
+use crate::contexts::performance::infrastructure::VmPerformanceGateway;
 use crate::contexts::performance::presentation::PerformancePanel;
 use crate::contexts::session::application::{SessionService, SessionsSnapshot, VmChannels};
 use crate::contexts::session::infrastructure::VmServiceGatewayImpl;
 use crate::contexts::session::presentation as session_ui;
 use crate::contexts::session::public::BuildMode;
-use crate::shared_kernel::{EventBus, SystemClock, theme};
+use crate::shared_kernel::{AtomicFile, EventBus, LocalAppendFile, SystemClock, theme};
 use eframe::egui;
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,6 +48,7 @@ const REPAINT_EVERY: Duration = Duration::from_millis(100);
 
 struct Services {
     bridge: Arc<BridgeService>,
+    launcher: Arc<DebugLauncher>,
     sessions: Arc<SessionService>,
     console: Arc<ConsoleService>,
     network: Arc<NetworkService>,
@@ -64,8 +67,18 @@ async fn compose() -> Result<Services, String> {
     let bus = EventBus::default();
     let sessions = SessionService::new(Arc::new(VmServiceGatewayImpl::default()), bus.clone(), HANDSHAKE_TIMEOUT);
     let channels: Arc<dyn VmChannels> = sessions.clone();
-    let console = ConsoleService::new(Arc::new(VmConsoleGateway::new(lookup_in(channels.clone()))), bus.clone());
-    let network = NetworkService::new(Arc::new(VmNetworkGateway::new(channels.clone())), bus.clone(), POLL_INTERVAL);
+    let console = ConsoleService::new(
+        Arc::new(VmConsoleGateway::new(lookup_in(channels.clone()))),
+        Arc::new(AtomicFile),
+        Arc::new(LocalAppendFile),
+        bus.clone(),
+    );
+    let network = NetworkService::new(
+        Arc::new(VmNetworkGateway::new(channels.clone())),
+        Arc::new(AtomicFile),
+        bus.clone(),
+        POLL_INTERVAL,
+    );
     let cpu = CpuProfilerService::new(Arc::new(VmCpuGateway::new(channels.clone())), bus.clone(), MAX_RECORDING);
     let memory =
         MemoryService::new(Arc::new(VmMemoryGateway::new(channels.clone())), bus.clone(), MEMORY_POLL_INTERVAL);
@@ -74,7 +87,8 @@ async fn compose() -> Result<Services, String> {
         Arc::new(AtomicFile),
         bus.clone(),
     );
-    let inspector = InspectorService::new(Arc::new(VmInspectorGateway::new(channels.clone())), bus.clone());
+    let inspector =
+        InspectorService::new(Arc::new(VmInspectorGateway::new(channels.clone())), performance.clone(), bus.clone());
     let accessibility = AccessibilityService::new(
         Arc::new(VmAccessibilityGateway::new(channels.clone())),
         Arc::new(SystemClock),
@@ -87,9 +101,11 @@ async fn compose() -> Result<Services, String> {
         Arc::new(WebSocketBridgeTransport::default()),
         Arc::new(FileDiscoveryStore::new(FileDiscoveryStore::default_dir()?)),
         Arc::new(SecureTokenGenerator),
-        bus,
+        bus.clone(),
         env!("CARGO_PKG_VERSION"),
+        BridgeTiming::default(),
     );
+    let launcher = DebugLauncher::new(bridge.clone(), Arc::new(LocalProjectFiles), bus);
     // Subscribers first, so no event published by the bridge is missed.
     sessions.start();
     console.start();
@@ -100,9 +116,11 @@ async fn compose() -> Result<Services, String> {
     inspector.start();
     accessibility.start();
     call_stack.start();
+    launcher.start();
     bridge.start().await?;
     Ok(Services {
         bridge,
+        launcher,
         sessions,
         console,
         network,
@@ -129,6 +147,7 @@ enum Tab {
     AppSize,
     DeepLinks,
     CallStack,
+    Bridge,
 }
 
 struct FlaskApp {
@@ -145,10 +164,12 @@ struct FlaskApp {
     app_size: AppSizePanel,
     deep_links: DeepLinksPanel,
     call_stack: CallStackPanel,
+    bridge: bridge_ui::BridgePanel,
+    launch: bridge_ui::LaunchPanel,
 }
 
 impl Tab {
-    const ALL: [(Tab, &'static str, theme::Icon); 10] = [
+    const ALL: [(Tab, &'static str, theme::Icon); 11] = [
         (Tab::Console, "Debug console", theme::Icon::Terminal),
         (Tab::Network, "Requisições", theme::Icon::Network),
         (Tab::Cpu, "CPU", theme::Icon::Cpu),
@@ -159,6 +180,7 @@ impl Tab {
         (Tab::AppSize, "App Size", theme::Icon::Package),
         (Tab::DeepLinks, "Deep Links", theme::Icon::Link),
         (Tab::CallStack, "Call Stack", theme::Icon::Layers),
+        (Tab::Bridge, "VS Code Bridge", theme::Icon::Link),
     ];
 }
 
@@ -196,15 +218,17 @@ impl eframe::App for FlaskApp {
         ctx.request_repaint_after(REPAINT_EVERY); // read models are polled; no per-change plumbing
         let snap = self.svc.sessions.current();
         let bridge = self.svc.bridge.current();
+        let active = snap.sessions.iter().find(|s| snap.active_id.as_ref() == Some(&s.id));
         egui::TopBottomPanel::bottom("status")
             .exact_height(theme::STATUS_BAR_HEIGHT)
             .frame(theme::bar(theme::SIDEBAR, egui::Margin::symmetric(16, 0)))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
-                    bridge_ui::show(ui, &bridge);
+                    bridge_ui::show(ui, &bridge, snap.active_id.as_ref());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(theme::small(concat!("Flask ", env!("CARGO_PKG_VERSION"))));
+                        let target = active.map(|s| &s.target);
+                        ui.label(theme::small(session_ui::versions_line(env!("CARGO_PKG_VERSION"), target)));
                     });
                 });
             });
@@ -214,7 +238,6 @@ impl eframe::App for FlaskApp {
             .frame(theme::bar(theme::SIDEBAR, egui::Margin::symmetric(8, 12)))
             .show(ctx, |ui| self.sidebar(ui, &snap));
         let title = Tab::ALL.iter().find(|(t, ..)| *t == self.tab).map_or("", |(_, l, _)| l);
-        let active = snap.sessions.iter().find(|s| snap.active_id.as_ref() == Some(&s.id));
         egui::TopBottomPanel::top("title")
             .exact_height(theme::TOP_BAR_HEIGHT)
             .frame(theme::bar(theme::SURFACE, egui::Margin::symmetric(16, 0)))
@@ -231,12 +254,41 @@ impl eframe::App for FlaskApp {
             if self.tab == Tab::AppSize {
                 return self.app_size.show(ui, &self.svc.app_size); // works on local files, no session (SPEC-0013)
             }
+            if self.tab == Tab::Bridge {
+                // Works without a session (SPEC-0023).
+                match self.bridge.show(ui, &bridge) {
+                    Some(bridge_ui::BridgeAction::TestConnection) => self.svc.bridge.test_connection(),
+                    Some(bridge_ui::BridgeAction::Disconnect(id)) => {
+                        let svc = self.svc.bridge.clone();
+                        tokio::spawn(async move { svc.disconnect(&id).await });
+                    }
+                    Some(bridge_ui::BridgeAction::Restart) => {
+                        let svc = self.svc.bridge.clone();
+                        tokio::spawn(async move {
+                            let _ = svc.restart().await; // on failure the bridge shows as disconnected
+                        });
+                    }
+                    None => {}
+                }
+                return;
+            }
             if self.tab == Tab::DeepLinks {
                 let project = active.and_then(|s| s.workspace_folder.as_deref());
                 return self.deep_links.show(ui, &self.svc.deep_links, project); // reads the project folder (SPEC-0014)
             }
             let Some(id) = snap.active_id.as_ref() else {
-                if bridge.connected() || !snap.sessions.is_empty() {
+                if bridge.connected() {
+                    let launcher = self.svc.launcher.clone();
+                    match self.launch.show(ui, &launcher.current()) {
+                        Some(bridge_ui::LaunchAction::Run { link_id, folder_uri }) => {
+                            tokio::spawn(async move { launcher.run(&link_id, &folder_uri).await });
+                        }
+                        Some(bridge_ui::LaunchAction::Refresh) => {
+                            tokio::spawn(async move { launcher.refresh().await });
+                        }
+                        None => {}
+                    }
+                } else if !snap.sessions.is_empty() {
                     session_ui::empty(ui);
                 } else {
                     bridge_ui::disconnected(ui);
@@ -259,7 +311,7 @@ impl eframe::App for FlaskApp {
                     let debug = active.is_some_and(|s| s.build_mode == Some(BuildMode::Debug));
                     self.accessibility.show(ui, &self.svc.accessibility, id, debug);
                 }
-                Tab::AppSize | Tab::DeepLinks => {}
+                Tab::AppSize | Tab::DeepLinks | Tab::Bridge => {}
                 Tab::CallStack => self.call_stack.show(ui, &self.svc.call_stack, id),
                 Tab::Cpu => {
                     let debug = active.is_some_and(|s| s.build_mode == Some(BuildMode::Debug));
@@ -324,6 +376,8 @@ pub fn run() -> eframe::Result {
                 app_size: AppSizePanel::default(),
                 deep_links: DeepLinksPanel::default(),
                 call_stack: CallStackPanel::default(),
+                bridge: bridge_ui::BridgePanel::default(),
+                launch: bridge_ui::LaunchPanel::default(),
             }))
         }),
     )
