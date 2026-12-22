@@ -90,4 +90,7 @@ Glossário único do projeto. Docs, specs, código, interface e conversas usam e
 | Build mais caro | `costliestBuild` | Performance | Evento de build de widget com maior duração própria na timeline de um frame. |
 | Caminho de retenção | `RetainingPath` | Memory | Cadeia de referências de um objeto até uma raiz de GC, com o campo, índice ou chave de cada elo. |
 | Primeiro dono | `firstRetainer` | Memory | Primeiro objeto do caminho de retenção, depois do próprio alvo, cuja classe não é interna da VM. |
+| Versão do Flask | `AppVersion` | Update | Versão `MAJOR.MINOR.PATCH` do Flask, igual à do `Cargo.toml` e à tag `v<versão>` da release ([SPEC-0035](../../specs/SPEC-0035-about-and-self-update.md)). |
+| Release publicada | `PublishedRelease` | Update | A release mais recente do repositório do Flask no GitHub: versão, URL do `Flask-<versão>.dmg` e o SHA-256 desse anexo. |
+| Atualização | `Update` | Update | Estado da busca e da instalação de uma versão nova durante uma execução do Flask. |
 | Controle de execução | — | Session | Pause, resume, step, breakpoints e kill. **Exclusivo do VS Code.** O Flask nunca o exerce. |
