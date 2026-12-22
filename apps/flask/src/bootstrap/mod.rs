@@ -38,7 +38,7 @@ use crate::contexts::session::application::{SessionService, SessionsSnapshot, Vm
 use crate::contexts::session::infrastructure::VmServiceGatewayImpl;
 use crate::contexts::session::presentation as session_ui;
 use crate::contexts::session::public::BuildMode;
-use crate::shared_kernel::{AtomicFile, EventBus, LocalAppendFile, SystemClock, theme};
+use crate::shared_kernel::{AtomicFile, EventBus, LocalAppendFile, Preferences, SystemClock, theme};
 use eframe::egui;
 use std::sync::Arc;
 use std::time::Duration;
@@ -397,7 +397,9 @@ pub fn run() -> eframe::Result {
                 rt,
                 tab: Tab::Console,
                 console: ConsolePanel::default(),
-                network: NetworkPanel::default(),
+                network: NetworkPanel::new(
+                    FileDiscoveryStore::default_dir().ok().map(|d| Preferences::new(d.join("preferences.json"))),
+                ),
                 cpu: CpuPanel::default(),
                 memory: MemoryPanel::default(),
                 performance: PerformancePanel::default(),

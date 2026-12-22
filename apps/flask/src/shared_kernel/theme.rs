@@ -348,16 +348,36 @@ pub fn empty_state_with(ui: &mut egui::Ui, icon: Option<Icon>, title: &str, body
 
 /// Tab strip with an amber ink line that slides to the chosen tab; returns the clicked index.
 pub fn tabs(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<usize> {
+    tabs_beside(ui, labels, selected, 0.0)
+}
+
+/// [`tabs`] leaving the last `reserve` points of the first row free for controls the caller draws there.
+pub fn tabs_beside(ui: &mut egui::Ui, labels: &[&str], selected: usize, reserve: f32) -> Option<usize> {
     let mut clicked = None;
     let mut target = None;
-    let row = ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 20.0;
+    // Wraps onto more rows when the labels do not fit; the ink sits under the selected tab's own row.
+    let row = ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(20.0, 0.0);
+        let first_row_end = ui.max_rect().right() - reserve;
+        let mut first_row = reserve > 0.0;
         for (i, label) in labels.iter().enumerate() {
             let on = i == selected;
             let text = RichText::new(*label).size(12.0).color(if on { HEADING } else { MUTED });
+            if first_row && i > 0 {
+                let galley = egui::WidgetText::from(text.clone()).into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    egui::TextStyle::Button,
+                );
+                if ui.cursor().min.x + galley.size().x > first_row_end {
+                    ui.end_row();
+                    first_row = false;
+                }
+            }
             let r = ui.add(egui::Button::new(text).frame(false).min_size(egui::vec2(0.0, 36.0)));
             if on {
-                target = Some(r.rect.x_range());
+                target = Some(r.rect);
             }
             if r.clicked() {
                 clicked = Some(i);
@@ -365,9 +385,8 @@ pub fn tabs(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<usize
         }
     });
     if let Some(to) = target {
-        let x = slide(ui, row.response.id.with(labels), to);
-        let y = row.response.rect.bottom() - 1.0;
-        ui.painter().hline(x, y, Stroke::new(2.0_f32, ACCENT));
+        let x = slide(ui, row.response.id.with(labels), to.x_range());
+        ui.painter().hline(x, to.bottom() - 1.0, Stroke::new(2.0_f32, ACCENT));
     }
     clicked
 }
@@ -403,6 +422,49 @@ pub fn row_line(ui: &mut egui::Ui, rect: egui::Rect) {
     ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0_f32, ROW_LINE));
 }
 
+/// Fixed-size table cell. Text sits left and truncates (full text on hover); numbers sit right so their
+/// digits line up down the column. A 12px gutter keeps a cut-off name clear of the next column.
+pub fn cell(
+    ui: &mut egui::Ui,
+    size: impl Into<egui::Vec2>,
+    text: impl Into<egui::WidgetText>,
+    numeric: bool,
+) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(size.into(), egui::Sense::hover());
+    let (inner, layout) = if numeric {
+        (rect.with_min_x(rect.left() + 12.0), egui::Layout::right_to_left(egui::Align::Center))
+    } else {
+        (rect.with_max_x(rect.right() - 12.0), egui::Layout::left_to_right(egui::Align::Center))
+    };
+    ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout)).add(egui::Label::new(text).truncate());
+    r
+}
+
+/// Clickable table row: selection and hover paint behind the cells, the hairline under them, and the
+/// focus ring around the row when reached by keyboard.
+pub fn table_row(ui: &mut egui::Ui, id: egui::Id, selected: bool, cells: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let row = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        cells(ui);
+    });
+    let rect = row.response.rect.with_max_x(ui.max_rect().right());
+    let r = ui.interact(rect, id, egui::Sense::click());
+    let fill = if selected {
+        SELECTED
+    } else if r.hovered() {
+        RAISED
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().set(bg, egui::Shape::rect_filled(rect, 0.0, fill));
+    row_line(ui, rect);
+    if r.has_focus() {
+        ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.5_f32, FOCUS), egui::StrokeKind::Inside);
+    }
+    r
+}
+
 /// Hugeicons (MIT, assets/icons/LICENSE-hugeicons.md), stroke baked white and tinted at draw time.
 #[derive(Clone, Copy)]
 pub enum Icon {
@@ -428,6 +490,8 @@ pub enum Icon {
     Link,
     Check,
     Layers,
+    LayoutBottom,
+    LayoutRight,
 }
 
 impl Icon {
@@ -455,6 +519,8 @@ impl Icon {
             Self::Link => egui::include_image!("../../assets/icons/link.svg"),
             Self::Check => egui::include_image!("../../assets/icons/check.svg"),
             Self::Layers => egui::include_image!("../../assets/icons/layers.svg"),
+            Self::LayoutBottom => egui::include_image!("../../assets/icons/layout-bottom.svg"),
+            Self::LayoutRight => egui::include_image!("../../assets/icons/layout-right.svg"),
         }
     }
 
@@ -466,6 +532,19 @@ impl Icon {
 /// Button with a leading icon, the same size and tone as a plain button.
 pub fn icon_button(ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Response {
     ui.add(egui::Button::image_and_text(icon.image(14.0, TEXT_SOFT), RichText::new(label).size(12.0)))
+}
+
+/// Icon-only button for one option of a small set; the current option is marked like a selected chip.
+/// The hint is its tooltip and its name for screen readers.
+pub fn icon_toggle(ui: &mut egui::Ui, icon: Icon, hint: &str, on: bool) -> egui::Response {
+    let image = icon.image(14.0, if on { HEADING } else { TEXT_SOFT });
+    let button = egui::Button::image(image)
+        .min_size(egui::vec2(28.0, 28.0))
+        .fill(if on { SELECTED } else { Color32::TRANSPARENT })
+        .stroke(if on { Stroke::new(1.0_f32, BLUE.gamma_multiply(0.4)) } else { Stroke::NONE });
+    let r = ui.add(button).on_hover_text(hint);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), on, hint));
+    r
 }
 
 /// Search field with a leading magnifier, sunk into the well; its edge turns amber while typing.

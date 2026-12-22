@@ -19,7 +19,7 @@ const VISIBLE_FRAMES: usize = 300;
 const CHART_HEIGHT: f32 = 230.0;
 /// Timeline events longer than this are highlighted.
 const LONG_EVENT: Micros = 1_000;
-const ROW_HEIGHT: f32 = 22.0;
+const ROW_HEIGHT: f32 = 24.0;
 /// Width of the soft fade into the panel at each side of the plot (same as the memory chart).
 const CHART_FADE: f32 = 28.0;
 
@@ -194,26 +194,24 @@ impl PerformancePanel {
                     ui.set_width(ui.available_width());
                     slowest(ui, svc, id, &view);
                 });
-                ui.columns(2, |cols| {
-                    theme::panel().show(&mut cols[0], |ui| {
-                        ui.set_width(ui.available_width());
+                // Frame details and the app-side tools share one panel, cut in half: same edges, same height.
+                theme::seamed(ui, &[1.0, 1.0], false, |ui, i| {
+                    if i == 0 {
                         events(ui, svc, id, &view);
-                    });
-                    theme::panel().show(&mut cols[1], |ui| {
-                        ui.set_width(ui.available_width());
-                        if let Some(t) = theme::tabs(ui, &SIDE_TABS, self.side_tab) {
-                            self.side_tab = t;
-                        }
-                        theme::header_line(ui);
-                        ui.add_space(8.0);
-                        if self.side_tab == 0 {
-                            overlays(ui, svc, id, &view);
-                            ui.add_space(12.0);
-                            enhanced_tracing(ui, svc, id, &view);
-                        } else {
-                            self.rebuilds(ui, svc, id, &view, debug);
-                        }
-                    });
+                        return;
+                    }
+                    if let Some(t) = theme::tabs(ui, &SIDE_TABS, self.side_tab) {
+                        self.side_tab = t;
+                    }
+                    theme::header_line(ui);
+                    ui.add_space(8.0);
+                    if self.side_tab == 0 {
+                        overlays(ui, svc, id, &view);
+                        ui.add_space(12.0);
+                        enhanced_tracing(ui, svc, id, &view);
+                    } else {
+                        self.rebuilds(ui, svc, id, &view, debug);
+                    }
                 });
             });
         });
@@ -261,8 +259,10 @@ impl PerformancePanel {
         }
         let mut rows = view.rebuilds.clone();
         sort_rebuilds(&mut rows, self.sort, self.ascending);
-        let widths = |total: f32| [total - 300.0, 140.0, 80.0, 80.0];
-        let w = widths(ui.available_width());
+        // The file column gets the most room: it is the one that gets cut. Counts sit right.
+        let flex = (ui.available_width() - 168.0).max(160.0);
+        let w = [flex * 0.4, flex * 0.6, 96.0, 72.0];
+        let numeric = [false, false, true, true];
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -272,13 +272,16 @@ impl PerformancePanel {
                 ("Último frame", RebuildSort::LastFrame),
                 ("Total", RebuildSort::Total),
             ];
-            for ((label, by), width) in headers.into_iter().zip(w) {
-                let arrow = if self.sort == by { if self.ascending { " ↑" } else { " ↓" } } else { "" };
+            for (((label, by), width), num) in headers.into_iter().zip(w).zip(numeric) {
+                let on = self.sort == by;
+                let arrow = if on { if self.ascending { " ↑" } else { " ↓" } } else { "" };
                 let text = theme::small(format!("{label}{arrow}"));
-                let r = ui.add_sized([width, ROW_HEIGHT], egui::Button::new(text).frame(false));
+                let r = theme::cell(ui, [width, ROW_HEIGHT], if on { text.color(theme::TEXT) } else { text }, num)
+                    .interact(egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if r.clicked() {
                     // Same column flips the order; a new column starts from its largest value.
-                    (self.sort, self.ascending) = if self.sort == by { (by, !self.ascending) } else { (by, false) };
+                    (self.sort, self.ascending) = if on { (by, !self.ascending) } else { (by, false) };
                 }
             }
         });
@@ -286,34 +289,28 @@ impl PerformancePanel {
         egui::ScrollArea::vertical().id_salt("perf_rebuilds").max_height(220.0).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for row in &rows {
-                let r = ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let known = row.location.is_some();
+                let known = row.location.is_some();
+                let r = theme::table_row(ui, ui.id().with(("rebuild", row.id)), false, |ui| {
                     let cells = [
-                        egui::RichText::new(rebuild_widget_label(row)).size(12.0),
+                        egui::RichText::new(rebuild_widget_label(row)).size(12.0).color(theme::TEXT),
                         theme::mono(rebuild_location_label(row)).color(if known {
                             theme::TEXT_SOFT
                         } else {
                             theme::MUTED
                         }),
-                        theme::mono(row.last_frame.to_string()),
+                        theme::mono(row.last_frame.to_string()).color(theme::TEXT_SOFT),
                         theme::mono(row.total.to_string()).color(theme::HEADING),
                     ];
-                    for (cell, width) in cells.into_iter().zip(w) {
-                        ui.add_sized([width, ROW_HEIGHT], egui::Label::new(cell).truncate());
+                    for ((cell, width), num) in cells.into_iter().zip(w).zip(numeric) {
+                        theme::cell(ui, [width, ROW_HEIGHT], cell, num);
                     }
                 });
-                let rect = r.response.rect.with_max_x(ui.max_rect().right());
-                theme::row_line(ui, rect);
-                if row.location.is_some() {
-                    let click = ui.interact(rect, ui.id().with(("rebuild", row.id)), egui::Sense::click());
-                    if click.hovered() {
-                        ui.painter().rect_filled(rect, 0.0, theme::BORDER.gamma_multiply(0.35));
-                    }
-                    if click.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Abrir no editor").clicked()
-                    {
-                        svc.open_rebuild_location(id, row.id);
-                    }
+                if known
+                    && r.on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(format!("Abrir {} no editor", rebuild_location_label(row)))
+                        .clicked()
+                {
+                    svc.open_rebuild_location(id, row.id);
                 }
             }
         });
@@ -599,12 +596,14 @@ fn slowest(ui: &mut egui::Ui, svc: &Arc<PerformanceService>, id: &SessionId, vie
     }
     let newest = view.frames.last().map_or(0, |f| f.start_time);
     let budget = view.refresh_rate.frame_budget();
-    let fixed = [96.0, 80.0, 80.0, 80.0];
+    // Hora and Widget read left to right; the three timings sit right so their digits line up.
+    let fixed = [96.0, 96.0, 96.0, 104.0];
     let w = [fixed[0], (ui.available_width() - fixed.iter().sum::<f32>()).max(120.0), fixed[1], fixed[2], fixed[3]];
+    let numeric = [false, false, true, true, true];
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        for (h, width) in ["Hora", "Widget", "Build", "Raster", "Total"].into_iter().zip(w) {
-            ui.add_sized([width, ROW_HEIGHT], egui::Label::new(theme::small(h)));
+        for ((h, width), num) in ["Hora", "Widget", "Build", "Raster", "Total"].into_iter().zip(w).zip(numeric) {
+            theme::cell(ui, [width, ROW_HEIGHT], theme::small(h), num);
         }
     });
     theme::header_line(ui);
@@ -612,27 +611,23 @@ fn slowest(ui: &mut egui::Ui, svc: &Arc<PerformanceService>, id: &SessionId, vie
     for (f, build) in &view.slowest {
         let selected = view.selected.as_ref().is_some_and(|(n, _)| *n == f.number);
         let over = |v: Micros| if v > budget { theme::RED } else { theme::TEXT };
-        let r = egui::Frame::new()
-            .fill(if selected { theme::SELECTED } else { egui::Color32::TRANSPARENT })
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let widget = build.as_ref().map_or_else(|| "—".to_string(), |b| b.widget.clone());
-                    let cells = [
-                        theme::mono(frame_age(newest, f.start_time)).color(theme::MUTED),
-                        theme::mono(widget).color(theme::TEXT_SOFT),
-                        theme::mono(format_ms(f.build)).color(over(f.build)),
-                        theme::mono(format_ms(f.raster)).color(over(f.raster)),
-                        theme::mono(format_ms(f.elapsed)).color(over(f.elapsed)),
-                    ];
-                    for (cell, width) in cells.into_iter().zip(w) {
-                        ui.add_sized([width, ROW_HEIGHT], egui::Label::new(cell).truncate());
-                    }
-                });
-            })
-            .response
-            .interact(egui::Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let r = theme::table_row(ui, ui.id().with(("slow", f.number)), selected, |ui| {
+            let widget = match build {
+                Some(b) => theme::mono(&b.widget).color(theme::TEXT),
+                None => theme::mono("—").color(theme::MUTED),
+            };
+            let cells = [
+                theme::mono(frame_age(newest, f.start_time)).color(theme::MUTED),
+                widget,
+                theme::mono(format_ms(f.build)).color(over(f.build)),
+                theme::mono(format_ms(f.raster)).color(over(f.raster)),
+                theme::mono(format_ms(f.elapsed)).color(over(f.elapsed)),
+            ];
+            for ((cell, width), num) in cells.into_iter().zip(w).zip(numeric) {
+                theme::cell(ui, [width, ROW_HEIGHT], cell, num);
+            }
+        })
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
         if r.clicked() {
             let (svc, id, number) = (svc.clone(), id.clone(), f.number);
             tokio::spawn(async move { svc.select_frame(&id, number).await });
@@ -699,13 +694,13 @@ fn frame_figures(ui: &mut egui::Ui, f: &FrameTiming, rate: RefreshRate) {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(theme::small(label));
                 let color = if over { theme::RED } else { theme::HEADING };
-                ui.label(egui::RichText::new(format_ms(v)).size(16.0).strong().color(color));
+                ui.label(theme::mono(format_ms(v)).size(16.0).color(color));
             });
         }
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.label(theme::small("Orçamento"));
-            ui.label(egui::RichText::new(format_ms(budget)).size(16.0).color(theme::TEXT_SOFT));
+            ui.label(theme::mono(format_ms(budget)).size(16.0).color(theme::TEXT_SOFT));
         });
     });
 }

@@ -1,6 +1,6 @@
 //! Files the user asked for (timeline, HAR, logs): exports are whole or absent, and only the user can read them.
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// New files readable by the user only (SPEC-0029 CA-09).
 fn private_options() -> std::fs::OpenOptions {
@@ -55,6 +55,43 @@ pub fn write_atomically(
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// `preferences.json`: interface choices the user made (SPEC-0034), never data from the inspected app.
+/// A JSON object of sections, each an object of string values.
+pub struct Preferences {
+    path: PathBuf,
+}
+
+impl Preferences {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    /// `section.key`, or `None` when the file is missing, unreadable, not JSON or holds something else.
+    pub fn get(&self, section: &str, key: &str) -> Option<String> {
+        let text = std::fs::read_to_string(&self.path).ok()?;
+        let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
+        doc.get(section)?.get(key)?.as_str().map(str::to_owned)
+    }
+
+    /// Sets `section.key` and keeps every other field. The file is replaced whole or left as it was.
+    pub fn set(&self, section: &str, key: &str, value: &str) -> Result<(), String> {
+        let mut doc = std::fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .filter(serde_json::Value::is_object)
+            .unwrap_or_else(|| serde_json::json!({}));
+        if !doc[section].is_object() {
+            doc[section] = serde_json::json!({});
+        }
+        doc[section][key] = value.into();
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
+        write_atomically(&self.path, |f| f.write_all(&bytes)).map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]
