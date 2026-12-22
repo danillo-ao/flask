@@ -73,4 +73,20 @@ Glossário único do projeto. Docs, specs, código, interface e conversas usam e
 | Frame do stack | `StackFrameView` | Call Stack | Função, localização e variáveis de um nível do call stack. |
 | Cadeia assíncrona | `asyncCausalFrames` | Call Stack | Call stack que segue as continuações de `await`, com marcadores de fronteira assíncrona. |
 | Motivo da pausa | `PauseReason` | Call Stack | Por que o isolate parou: `breakpoint`, `exception`, `interrupted`, `start`, `exit` ou `postRequest`. |
+| Ocupação do isolate | `IsolateLoad` | CPU Profiler | Fração, de 0 a 100 %, de um intervalo em que o isolate principal esteve executando, estimada pela contagem de amostras de CPU. |
+| Visão geral | `SessionOverview` | Overview | Resumo somente leitura da sessão ativa, montado a partir dos eventos publicados pelas outras ferramentas. |
+| Atividade recente | `ActivityItem` | Overview | Uma requisição terminada ou um log de nível aviso ou erro, com horário, rótulo e referência ao item de origem. |
+| Requisição lenta | `slowRequest` | Overview | Transação HTTP com duração acima de 1 s. |
+| Sinal do vínculo | `LinkHeartbeat` | Bridge | Resposta da extensão a um `bridge.ping`, com o horário de chegada e a latência de ida e volta. |
+| Sessão recente | `RecentIdeSession` | Bridge | Sessão do IDE já encerrada nesta execução do Flask, com nome, pasta, início e fim. |
+| Projeto do workspace | `WorkspaceProject` | Bridge | Pasta de workspace de uma janela vinculada, com o link dono, se é um projeto Flutter e se tem sessão do IDE em andamento. |
+| Alvo da sessão | `SessionTarget` | Session | Dispositivo e plataforma onde o app da sessão roda, com as versões do Dart e do Flutter. |
+| Requisição com erro | `isError` | Network | Transação `failed` ou `completed` com `statusCode ≥ 400`. |
+| Cabeçalho sensível | `isSensitiveHeader` | Network | `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` ou `X-Api-Key`, sem diferenciar maiúsculas. |
+| Gravação de log em disco | `LogFileSink` | Console | Arquivo local, ligado pelo usuário para uma sessão, que recebe cada entrada nova do console. |
+| Faixa de nível | `LevelBand` | Console | Agrupamento dos níveis para a interface: `fine` (finest, finer, fine), `config`, `info`, `warning`, `severe` (severe, shout). |
+| Frames mais lentos | `SlowestFrames` | Performance | Os 10 frames retidos de maior tempo total, do maior para o menor. |
+| Build mais caro | `costliestBuild` | Performance | Evento de build de widget com maior duração própria na timeline de um frame. |
+| Caminho de retenção | `RetainingPath` | Memory | Cadeia de referências de um objeto até uma raiz de GC, com o campo, índice ou chave de cada elo. |
+| Primeiro dono | `firstRetainer` | Memory | Primeiro objeto do caminho de retenção, depois do próprio alvo, cuja classe não é interna da VM. |
 | Controle de execução | — | Session | Pause, resume, step, breakpoints e kill. **Exclusivo do VS Code.** O Flask nunca o exerce. |

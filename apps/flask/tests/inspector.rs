@@ -151,7 +151,7 @@ async fn spec_0009_ca_05_selecting_a_node_syncs_and_fetches_with_its_value_id() 
     let Some(Fetch::Ready(d)) = v.details else { panic!("details not ready") };
     assert_eq!(d.properties[0].name, "title");
     assert!(d.layout.unwrap().constraints.unwrap().max_height.is_infinite());
-    assert!(matches!(v.preview, Some(Fetch::Ready(_))));
+    assert!(v.preview.is_none()); // SPEC-0020: only on request
     assert!(
         r.events
             .lock()
@@ -319,4 +319,70 @@ async fn spec_0019_ca_04_late_debug_paint_loads_the_widget_tree() {
             "extensionRPC": "ext.flutter.debugPaint"}),
     );
     wait_until("tree", || async { r.insp.view(&r.id).root.is_some() }).await;
+}
+
+#[tokio::test]
+async fn spec_0020_ca_01_selecting_a_widget_does_not_call_screenshot() {
+    let r = rig(true, true).await;
+    r.insp.select(&r.id, "inspector-2").await;
+    assert!(r.vm.calls_of("ext.flutter.inspector.screenshot").is_empty());
+    assert!(r.insp.view(&r.id).preview.is_none());
+}
+
+#[tokio::test]
+async fn spec_0020_ca_02_show_preview_calls_screenshot_with_the_selected_value_id() {
+    let r = rig(true, true).await;
+    r.insp.select(&r.id, "inspector-2").await;
+    r.insp.show_preview(&r.id).await;
+    let calls = r.vm.calls_of("ext.flutter.inspector.screenshot");
+    assert_eq!((calls.len(), &calls[0]["id"]), (1, &json!("inspector-2")));
+    assert!(matches!(r.insp.view(&r.id).preview, Some(Fetch::Ready(_))));
+}
+
+#[tokio::test]
+async fn spec_0020_ca_03_selecting_another_widget_drops_the_preview() {
+    let r = rig(true, true).await;
+    r.insp.select(&r.id, "inspector-2").await;
+    r.insp.show_preview(&r.id).await;
+    r.insp.select(&r.id, "inspector-1").await;
+    assert!(r.insp.view(&r.id).preview.is_none());
+    let calls = r.vm.calls_of("ext.flutter.inspector.screenshot");
+    assert_eq!((calls.len(), &calls[0]["id"]), (1, &json!("inspector-2")));
+}
+
+#[tokio::test]
+async fn spec_0020_ca_04_hot_reload_keeping_the_selection_asks_for_the_preview_again() {
+    let r = rig(true, true).await;
+    r.insp.select(&r.id, "inspector-2").await;
+    r.insp.show_preview(&r.id).await;
+    r.vm.push_event("Isolate", json!({"kind": "IsolateReload", "isolate": isolate("isolates/1", "main")}));
+    wait_until("second screenshot", || async { r.vm.calls_of("ext.flutter.inspector.screenshot").len() == 2 }).await;
+    assert_eq!(r.vm.calls_of("ext.flutter.inspector.screenshot")[1]["id"], "inspector-2");
+    wait_until("preview ready", || async { matches!(r.insp.view(&r.id).preview, Some(Fetch::Ready(_))) }).await;
+}
+
+#[tokio::test]
+async fn spec_0020_ca_04_hot_reload_without_a_preview_shown_does_not_call_screenshot() {
+    let r = rig(true, true).await;
+    r.insp.select(&r.id, "inspector-2").await;
+    r.vm.push_event("Isolate", json!({"kind": "IsolateReload", "isolate": isolate("isolates/1", "main")}));
+    wait_until("generation 2", || async { r.insp.view(&r.id).generation == 2 }).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(r.vm.calls_of("ext.flutter.inspector.screenshot").is_empty());
+}
+
+#[tokio::test]
+async fn spec_0020_ca_05_no_image_from_the_framework_fails_the_preview() {
+    let r = rig(true, true).await;
+    r.insp.select(&r.id, "inspector-2").await;
+    r.vm.set_custom(|m, _| {
+        (m == "ext.flutter.inspector.screenshot")
+            .then(|| Ok(json!({"type": "_extensionType", "method": m, "result": null})))
+    });
+    r.insp.show_preview(&r.id).await;
+    assert!(matches!(r.insp.view(&r.id).preview, Some(Fetch::Failed(_))));
+    assert_eq!(
+        flask::contexts::inspector::presentation::PREVIEW_UNAVAILABLE,
+        "Prévia indisponível para este widget."
+    );
 }

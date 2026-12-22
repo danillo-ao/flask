@@ -192,7 +192,7 @@ impl InspectorGateway for VmInspectorGateway {
             ("debugPaint", "false"),
         ];
         let r = self.call(id, isolate_id, "ext.flutter.inspector.screenshot", &params).await?;
-        let text = r.as_str().ok_or("Widget sem prévia.")?;
+        let text = r.as_str().ok_or("O framework não devolveu imagem.")?;
         let png = base64::engine::general_purpose::STANDARD.decode(text).map_err(|_| "Prévia inválida.".to_string())?;
         Ok(WidgetPreview(png.into()))
     }
