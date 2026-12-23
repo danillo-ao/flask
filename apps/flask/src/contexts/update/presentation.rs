@@ -68,15 +68,32 @@ pub enum AboutAction {
     Restart,
 }
 
+/// Widest the tab gets: a reading measure, centred in the workspace however wide the window is.
+const COLUMN: f32 = 680.0;
+
 /// Draws the tab; returns the button pressed, if any.
 pub fn show(ui: &mut egui::Ui, view: &UpdateView, sessions_connected: bool) -> Option<AboutAction> {
     let mut action = None;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 20)).show(ui, |ui| {
-            ui.set_max_width(720.0); // a reading measure, not the window's width
-            ui.spacing_mut().item_spacing.y = 16.0;
-            identity_block(ui, view.running);
-            action = updates_block(ui, &view.state, sessions_connected);
+        egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 32, bottom: 24 }).show(ui, |ui| {
+            let width = ui.available_width().min(COLUMN);
+            let gap = ui.spacing().item_spacing.x;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space((ui.available_width() - width) / 2.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    ui.set_width(width);
+                    // One panel cut by a seam (ADR-0012): who the app is, then whether it is current.
+                    theme::panel().inner_margin(egui::Margin::ZERO).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        identity_block(ui, view.running);
+                        let seam = ui.cursor().top();
+                        ui.painter().hline(ui.max_rect().x_range(), seam, egui::Stroke::new(1.0_f32, theme::BORDER));
+                        action = updates_block(ui, &view.state, sessions_connected);
+                    });
+                });
+            });
         });
     });
     action
@@ -84,63 +101,130 @@ pub fn show(ui: &mut egui::Ui, view: &UpdateView, sessions_connected: bool) -> O
 
 fn identity_block(ui: &mut egui::Ui, running: AppVersion) {
     let (name, version) = identity(running);
-    theme::panel().show(ui, |ui| {
+    egui::Frame::new().inner_margin(egui::Margin::same(24)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.0;
-            ui.add(theme::app_icon(56.0));
+            ui.spacing_mut().item_spacing.x = 20.0;
+            ui.add(theme::app_icon(64.0));
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.add_space(4.0); // the name's cap height meets the icon's visible top, inside its margin
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     ui.label(egui::RichText::new(name).size(20.0).strong().color(theme::HEADING));
-                    ui.label(theme::mono(version).color(theme::TEXT_SOFT));
+                    version_tag(ui, version);
                 });
-                ui.add_space(4.0);
-                ui.add(egui::Label::new(egui::RichText::new(DESCRIPTION).size(13.0).color(theme::TEXT)).wrap());
+                let body = egui::RichText::new(DESCRIPTION).size(13.0).line_height(Some(20.0)).color(theme::TEXT_SOFT);
+                ui.add(egui::Label::new(body).wrap());
             });
         });
     });
 }
 
+/// The running version as an identifier tag, like the session tag in the title bar, set in mono.
+fn version_tag(ui: &mut egui::Ui, version: String) {
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_STRONG))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS_CHIP))
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| ui.label(theme::mono(version).color(theme::TEXT_SOFT)));
+}
+
+/// Glyph and ink of each state. The glyph carries the state with the colour, never the colour alone;
+/// no glyph means work in progress, drawn as a spinner in the same slot.
+fn tone(state: &UpdateState) -> (Option<(theme::Icon, egui::Color32)>, egui::Color32) {
+    match state {
+        UpdateState::Checking | UpdateState::Installing { .. } => (None, theme::TEXT_SOFT),
+        UpdateState::UpToDate { .. } => (Some((theme::Icon::Check, theme::GREEN)), theme::TEXT),
+        UpdateState::ReadyToRestart { .. } => (Some((theme::Icon::Check, theme::GREEN)), theme::HEADING),
+        UpdateState::Failed { .. } => (Some((theme::Icon::Alert, theme::RED)), theme::RED),
+        UpdateState::Unavailable(_) | UpdateState::Idle => (Some((theme::Icon::Info, theme::MUTED)), theme::TEXT_SOFT),
+    }
+}
+
 fn updates_block(ui: &mut egui::Ui, state: &UpdateState, sessions_connected: bool) -> Option<AboutAction> {
     let mut action = None;
-    theme::panel().show(ui, |ui| {
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 20)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(theme::title("Atualizações"));
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if matches!(state, UpdateState::Checking | UpdateState::Installing { .. }) {
-                ui.add(egui::Spinner::new().size(12.0).color(theme::MUTED));
+        ui.multiply_opacity(state_fade(ui, state));
+        // The action sits at the right edge first; the title and the status line wrap in what is left.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            if let Some(button) = button(state) {
+                ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                    ui.add_space(6.0); // centres the 28pt control on the two text lines beside it
+                    action = action_button(ui, button);
+                });
+                ui.add_space(24.0);
             }
-            let color = match state {
-                UpdateState::Failed { .. } => theme::RED,
-                UpdateState::ReadyToRestart { .. } => theme::HEADING,
-                _ => theme::TEXT_SOFT,
-            };
-            ui.add(egui::Label::new(egui::RichText::new(status_line(state)).size(12.0).color(color)).wrap());
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.label(theme::title("Atualizações"));
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let (glyph, ink) = tone(state);
+                    let slot = ui.allocate_exact_size(egui::vec2(14.0, 18.0), egui::Sense::hover()).0;
+                    let slot = egui::Rect::from_center_size(slot.center(), egui::vec2(14.0, 14.0));
+                    match glyph {
+                        Some((icon, color)) => icon.image(14.0, color).paint_at(ui, slot),
+                        None => {
+                            ui.put(slot, egui::Spinner::new().size(14.0).color(theme::MUTED));
+                        }
+                    }
+                    let line = egui::RichText::new(status_line(state)).size(13.0).line_height(Some(18.0)).color(ink);
+                    ui.add(egui::Label::new(line).wrap());
+                });
+            });
         });
-        let Some(button) = button(state) else { return };
-        ui.add_space(12.0);
-        match button {
-            Button::Restart => {
-                if ui.add(theme::primary_button(RESTART, theme::Icon::Check)).clicked() {
-                    action = Some(AboutAction::Restart);
-                }
-            }
-            Button::Check { enabled } => {
-                if ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(CHECK).size(12.0))).clicked() {
-                    action = Some(AboutAction::Check);
-                }
-            }
-        }
         if let Some(warning) = restart_warning(state, sessions_connected) {
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(warning).size(12.0).color(theme::WARN));
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(egui::RichText::new(warning).size(12.0).color(theme::WARN));
+                ui.add(theme::Icon::Alert.image(12.0, theme::WARN));
+            });
         }
     });
     action
+}
+
+fn action_button(ui: &mut egui::Ui, button: Button) -> Option<AboutAction> {
+    match button {
+        Button::Restart => {
+            ui.add(theme::primary_button(RESTART, theme::Icon::Check)).clicked().then_some(AboutAction::Restart)
+        }
+        Button::Check { enabled } => ui
+            .add_enabled(enabled, egui::Button::new(egui::RichText::new(CHECK).size(12.0)))
+            .clicked()
+            .then_some(AboutAction::Check),
+    }
+}
+
+/// When the status row's fade starts: at a change seen happening, never when the tab comes into view
+/// (screens do not animate, ADR-0012). `before` is the state last drawn and when its fade began.
+fn fade_start<K: PartialEq>(before: Option<(K, f64)>, kind: &K, now: f64, drawn_last_frame: bool) -> f64 {
+    match before {
+        Some((seen, since)) if seen == *kind => since,
+        _ if drawn_last_frame => now,
+        _ => f64::NEG_INFINITY,
+    }
+}
+
+/// Opacity of the updates block: a new state fades in over DUR_SHORT, opacity only, so it stays
+/// legible with reduced motion; the old one leaves at once.
+fn state_fade(ui: &egui::Ui, state: &UpdateState) -> f32 {
+    type Seen = (std::mem::Discriminant<UpdateState>, f64, u64); // state, fade start, frame drawn
+    let id = egui::Id::new("about_update_state");
+    let (now, frame) = (ui.input(|i| i.time), ui.ctx().cumulative_frame_nr());
+    let kind = std::mem::discriminant(state);
+    let before = ui.data(|d| d.get_temp::<Seen>(id));
+    let drawn_last_frame = before.is_some_and(|(.., f)| frame <= f + 1);
+    let since = fade_start(before.map(|(k, s, _)| (k, s)), &kind, now, drawn_last_frame);
+    ui.data_mut(|d| d.insert_temp(id, (kind, since, frame)));
+    let t = ((now - since) as f32 / theme::DUR_SHORT).clamp(0.0, 1.0);
+    if t < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    theme::EASE_OUT(t)
 }
 
 #[cfg(test)]
@@ -174,6 +258,14 @@ mod tests {
         for other in [UpdateState::Idle, UpdateState::Checking, UpdateState::Installing { version: V }] {
             assert!(!needs_restart(&other));
         }
+    }
+
+    #[test]
+    fn status_fade_starts_only_at_a_change_seen_happening() {
+        assert_eq!(fade_start(Some((1, 3.0)), &1, 9.0, true), 3.0); // same state: the fade goes on
+        assert_eq!(fade_start(Some((1, 3.0)), &2, 9.0, true), 9.0); // changed on screen: fades in now
+        assert_eq!(fade_start(Some((1, 3.0)), &2, 9.0, false), f64::NEG_INFINITY); // changed off screen
+        assert_eq!(fade_start(None, &1, 9.0, false), f64::NEG_INFINITY); // the tab opens at rest
     }
 
     #[test]
