@@ -162,16 +162,12 @@ impl VmServiceClient {
         let reader = {
             let inner = inner.clone();
             tokio::spawn(async move {
-                while let Some(msg) = stream.next().await {
+                while let Some(Ok(msg)) = stream.next().await {
                     match msg {
-                        Ok(Message::Text(t)) => inner.on_message(&t),
-                        Ok(Message::Binary(b)) => inner.on_message(&String::from_utf8_lossy(&b)),
-                        Ok(Message::Close(_)) => break,
-                        Ok(_) => {}
-                        Err(e) => {
-                            eprintln!("Flask perdeu a conexão com o VM Service: {e}");
-                            break;
-                        }
+                        Message::Text(t) => inner.on_message(&t),
+                        Message::Binary(b) => inner.on_message(&String::from_utf8_lossy(&b)),
+                        Message::Close(_) => break,
+                        _ => {}
                     }
                 }
                 inner.mark_closed();
