@@ -21,13 +21,13 @@ O console já tem um cabeçalho de grupo que se distingue das linhas: o "Agrupar
 
 ## 2. Objetivo
 
-Com o agrupamento ligado, o usuário diferencia na hora um cabeçalho de grupo de uma transação: o cabeçalho é uma faixa de fundo na largura inteira da tabela, desenhada como o cabeçalho de grupo do console. A base URL e o número de transações ocupam a faixa inteira, então a base URL aparece completa sempre que a tabela tiver largura para isso, e o número nunca some.
+Com o agrupamento ligado, o usuário diferencia na hora um cabeçalho de grupo de uma transação: o cabeçalho é uma faixa de fundo na largura inteira da tabela, desenhada como o cabeçalho de grupo do console, e a base URL vem marcada com um ícone de servidores. A base URL e o número de transações ocupam a faixa inteira, então a base URL aparece completa sempre que a tabela tiver largura para isso, e o número nunca some.
 
 ## 3. Fora de escopo
 
 - Mudar o cabeçalho de grupo do console.
 - Recuar, colorir ou marcar as linhas de transação dentro de um grupo.
-- Ícone por servidor, favicon ou cor por base URL.
+- Ícone, favicon ou cor diferentes para cada base URL.
 - Mudar a ordem dos grupos, o recolhimento ou o que o número conta (continua como na SPEC-0036).
 
 ## 4. Termos novos
@@ -51,7 +51,7 @@ Nenhum.
 Altera o item "Cabeçalho de grupo" da seção 8 da SPEC-0036:
 
 - **Faixa:** o cabeçalho de grupo tem fundo na cor de superfície do tema, a mesma do cabeçalho de grupo do console, de uma borda à outra da tabela, sem quebras entre as colunas. As linhas de transação continuam sem fundo, exceto o da seleção e o do mouse por cima.
-- **Conteúdo:** a seta de recolher fica na coluna Método. A base URL começa no alinhamento da coluna URL, para ficar logo acima dos caminhos das transações do grupo, e segue até o fim da tabela, passando por cima das colunas vazias desta linha. O número de transações vem logo depois dela, em texto menor e apagado, como no console. "Sem base URL" mantém o texto da SPEC-0036.
+- **Conteúdo:** a seta de recolher fica na coluna Método. O ícone de servidores (`server-stack-03` do Hugeicons, traço arredondado, [ADR-0008](../docs/adr/0008-icones-hugeicons.md), o mesmo em grupo recolhido ou expandido: a seta já diz o estado) começa no alinhamento da coluna URL, e a base URL vem logo depois dele e segue até o fim da tabela, passando por cima das colunas vazias desta linha. O número de transações vem logo depois dela, em texto menor e apagado, como no console. "Sem base URL" mantém o texto da SPEC-0036.
 - **Base URL longa:** só é cortada, com "…" no fim, quando não cabe entre a coluna URL e a borda direita da tabela. O número de transações aparece sempre inteiro.
 - **Mouse:** passar o mouse sobre o cabeçalho mostra a mãozinha e não muda o fundo, como no console. Clicar recolhe ou expande, como antes.
 - **Sem mudança:** o traço acima do cabeçalho, a tabela sem agrupamento, as linhas de transação, chips, filtros, resumo, detalhe e exportação.
@@ -65,3 +65,4 @@ Altera o item "Cabeçalho de grupo" da seção 8 da SPEC-0036:
 - **CA-01** — Dado o agrupamento ligado, quando o cabeçalho de um grupo é desenhado numa tabela de qualquer largura, então ele pinta um retângulo na cor de superfície que vai da borda esquerda à borda direita da tabela, na altura da linha.
 - **CA-02** — Dada a base URL `https://fpxihazvajjedyjtxhe.supabase.co` com 3 transações, numa tabela de 720 pt (em que a coluna URL tem menos largura que a base URL), então o cabeçalho mostra a base URL inteira, sem "…", seguida de `3`.
 - **CA-03** — Dada a mesma base URL numa tabela de 240 pt, então a base URL termina em "…" e `3` aparece inteiro, depois dela e dentro da tabela.
+- **CA-04** — Dado o agrupamento ligado, então o cabeçalho de grupo, recolhido ou expandido, mostra o ícone de servidores entre a seta e a base URL, a partir do alinhamento da coluna URL.

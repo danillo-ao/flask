@@ -397,34 +397,12 @@ impl NetworkPanel {
         lines: &[TableLine],
         selected: Option<&str>,
     ) -> Option<Option<String>> {
-        use egui_extras::{Column, TableBuilder};
         let mut toggled = None;
         let head = |ui: &mut egui::Ui, h: &str| {
             ui.label(theme::small(h));
         };
-        ui.style_mut().interaction.selectable_labels = false; // text selection would swallow the row click
-        // egui_extras keeps each column at least as wide as the widest content it once held, and a truncated URL
-        // always fills its column, so the URL column would never shrink after the area does (detail panel on the
-        // right, narrower window) and the table would run under the panel. No column here is resizable or
-        // automatic, so dropping the stored widths every frame just lays the columns out from the current width.
-        // The width egui_extras lays the columns out in, so a group header can span the whole row.
-        let width = ui.available_rect_before_wrap().width() - ui.spacing().scroll.allocated_width();
-        let table = TableBuilder::new(ui);
-        table.reset();
+        let (table, width) = table_layout(ui);
         table
-            // The default 200 pt floor made the table spill under the detail panel when less room was left.
-            .min_scrolled_height(0.0)
-            .max_scroll_height(f32::INFINITY)
-            .striped(false)
-            .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::exact(METHOD_WIDTH))
-            .column(Column::remainder().at_least(40.0).clip(true))
-            .column(Column::exact(64.0))
-            .column(Column::exact(140.0).clip(true))
-            .column(Column::exact(80.0))
-            .column(Column::exact(80.0))
-            .column(Column::exact(72.0))
             .header(32.0, |mut h| {
                 for t in COLUMNS {
                     h.col(|ui| head(ui, t));
@@ -559,6 +537,35 @@ impl NetworkPanel {
     }
 }
 
+/// The requests table's columns for the current width, and that width: a group header spans all of it.
+fn table_layout(ui: &mut egui::Ui) -> (egui_extras::TableBuilder<'_>, f32) {
+    use egui_extras::{Column, TableBuilder};
+    ui.style_mut().interaction.selectable_labels = false; // text selection would swallow the row click
+    let width = ui.available_rect_before_wrap().width() - ui.spacing().scroll.allocated_width(); // as egui_extras
+    // egui_extras keeps each column at least as wide as the widest content it once held, and a truncated URL
+    // always fills its column, so the URL column would never shrink after the area does (detail panel on the
+    // right, narrower window) and the table would run under the panel. No column here is resizable or
+    // automatic, so dropping the stored widths every frame just lays the columns out from the current width.
+    let table = TableBuilder::new(ui);
+    table.reset();
+    let table = table
+        // The default 200 pt floor made the table spill under the detail panel when less room was left.
+        .min_scrolled_height(0.0)
+        .max_scroll_height(f32::INFINITY)
+        .striped(false)
+        .sense(egui::Sense::click())
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        // Unclipped (`exact` clips): a group header paints its band and text from this cell across the row.
+        .column(Column::exact(METHOD_WIDTH).clip(false))
+        .column(Column::remainder().at_least(40.0).clip(true))
+        .column(Column::exact(64.0))
+        .column(Column::exact(140.0).clip(true))
+        .column(Column::exact(80.0))
+        .column(Column::exact(80.0))
+        .column(Column::exact(72.0));
+    (table, width)
+}
+
 /// Header line of a base URL group (SPEC-0036, SPEC-0038), drawn over the whole row by `group_band`. Returns true
 /// when clicked (fold or unfold).
 fn group_header(
@@ -579,7 +586,7 @@ fn group_header(
 }
 
 /// Paints a group header from the Método cell across a row `width` wide: the surface band and its top line, the fold
-/// arrow, then the base URL from the URL column on, cut before its count ever is. The Método column is not clipped,
+/// arrow, then the server icon and the base URL from the URL column on, the URL cut before its count ever is. The Método column is not clipped,
 /// and the text goes in a child `Ui` so the cell keeps its size.
 fn group_band(ui: &mut egui::Ui, width: f32, base_url: Option<&str>, count: usize, collapsed: bool) {
     let cell = ui.max_rect();
@@ -595,6 +602,7 @@ fn group_band(ui: &mut egui::Ui, width: f32, base_url: Option<&str>, count: usiz
     let layout = egui::Layout::left_to_right(egui::Align::Center);
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(text).layout(layout));
     ui.spacing_mut().item_spacing.x = 8.0;
+    ui.add(theme::Icon::ServerStack.image(14.0, theme::TEXT_SOFT));
     let count = egui::WidgetText::from(theme::small(count.to_string())).into_galley(
         &ui,
         Some(egui::TextWrapMode::Extend),
@@ -884,37 +892,43 @@ mod tests {
         assert_eq!(lines, visible.into_iter().map(TableLine::Transaction).collect::<Vec<_>>());
     }
 
-    /// Paints one group header in a table `width` wide, with the app's theme and fonts, and returns its shapes.
-    fn header_shapes(width: f32, base_url: &str, count: usize) -> Vec<egui::Shape> {
+    /// Lays out the requests table `width` wide with the app's theme and fonts, puts one group header in it, and
+    /// returns the painted shapes with their clip rects, and the row width the header got.
+    fn header_shapes(
+        width: f32,
+        base_url: &str,
+        count: usize,
+        collapsed: bool,
+    ) -> (Vec<egui::epaint::ClippedShape>, f32) {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width + 100.0, 200.0));
-        let frame = |ctx: &egui::Context| {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 200.0));
+        let mut row_width = 0.0;
+        let mut frame = |ctx: &egui::Context| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(METHOD_WIDTH, theme::ROW_HEIGHT));
-                let layout = egui::Layout::left_to_right(egui::Align::Center);
-                group_band(
-                    &mut ui.new_child(egui::UiBuilder::new().max_rect(cell).layout(layout)),
-                    width,
-                    Some(base_url),
-                    count,
-                    false,
-                );
+                let (table, w) = table_layout(ui);
+                row_width = w;
+                table.body(|mut body| {
+                    body.row(theme::ROW_HEIGHT, |mut row| {
+                        group_header(&mut row, w, Some(base_url), count, collapsed);
+                    });
+                });
             });
         };
         // The theme's fonts load on the frame after `apply`.
-        let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, frame);
-        let out = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, frame);
-        out.shapes.into_iter().map(|c| c.shape).collect()
+        let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, &mut frame);
+        let out = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, &mut frame);
+        (out.shapes, row_width)
     }
 
-    /// The painted text `text`, with where it lands and whether it was cut with "…".
-    fn painted(shapes: &[egui::Shape], text: &str) -> (egui::Rect, bool) {
+    /// Where the painted text `text` lands, whether it was cut with "…", and whether all of it shows.
+    fn painted(shapes: &[egui::epaint::ClippedShape], text: &str) -> (egui::Rect, bool, bool) {
         shapes
             .iter()
-            .find_map(|s| match s {
+            .find_map(|c| match &c.shape {
                 egui::Shape::Text(t) if t.galley.text() == text => {
-                    Some((t.galley.rect.translate(t.pos.to_vec2()), t.galley.elided))
+                    let at = t.galley.rect.translate(t.pos.to_vec2());
+                    Some((at, t.galley.elided, c.clip_rect.contains_rect(at)))
                 }
                 _ => None,
             })
@@ -926,39 +940,64 @@ mod tests {
     #[test]
     fn spec_0038_ca_01_group_header_is_a_surface_band_across_the_table() {
         for width in [240.0, 720.0, 1400.0] {
-            let shapes = header_shapes(width, "https://api.exemplo.com", 2);
+            let (shapes, row) = header_shapes(width, "https://api.exemplo.com", 2, false);
             let band = shapes
                 .iter()
-                .find_map(|s| match s {
-                    egui::Shape::Rect(r) if r.fill == theme::SURFACE => Some(r.rect),
+                .find_map(|c| match &c.shape {
+                    egui::Shape::Rect(r) if r.fill == theme::SURFACE => Some(r.rect.intersect(c.clip_rect)),
                     _ => None,
                 })
                 .expect("no surface band");
-            assert!(band.left() <= 0.0 && band.right() >= width, "{band:?} does not span {width}");
+            assert!(band.left() <= 0.0 && band.right() >= row, "{band:?} shows less than the {row} pt row");
             assert!(band.height() >= theme::ROW_HEIGHT);
         }
     }
 
     #[test]
     fn spec_0038_ca_02_long_base_url_runs_over_the_empty_columns() {
-        let shapes = header_shapes(720.0, LONG_BASE_URL, 3);
-        let (url, cut) = painted(&shapes, LONG_BASE_URL);
+        let (shapes, row) = header_shapes(720.0, LONG_BASE_URL, 3, false);
+        let (url, cut, shown) = painted(&shapes, LONG_BASE_URL);
         let fixed: f32 = METHOD_WIDTH + 64.0 + 140.0 + 80.0 + 80.0 + 72.0;
-        let url_column = 720.0 - fixed - 6.0 * 8.0;
+        let url_column = row - fixed - 6.0 * 8.0;
         assert!(url.width() > url_column, "the base URL fits the URL column; the case proves nothing");
-        assert!(!cut);
-        let (n, _) = painted(&shapes, "3");
-        assert!(n.left() >= url.right());
+        assert!(!cut && shown);
+        let (n, _, n_shown) = painted(&shapes, "3");
+        assert!(n_shown && n.left() >= url.right());
     }
 
     #[test]
     fn spec_0038_ca_03_narrow_table_cuts_the_base_url_and_keeps_the_count() {
-        let shapes = header_shapes(240.0, LONG_BASE_URL, 3);
-        let (url, cut) = painted(&shapes, LONG_BASE_URL);
-        assert!(cut);
-        let (n, n_cut) = painted(&shapes, "3");
-        assert!(!n_cut);
-        assert!(n.left() >= url.right() && n.right() <= 240.0, "count at {n:?}, URL ends at {}", url.right());
+        let (shapes, row) = header_shapes(240.0, LONG_BASE_URL, 3, false);
+        let (url, cut, shown) = painted(&shapes, LONG_BASE_URL);
+        assert!(cut && shown);
+        let (n, n_cut, n_shown) = painted(&shapes, "3");
+        assert!(!n_cut && n_shown);
+        assert!(n.left() >= url.right() && n.right() <= row, "count at {n:?}, URL ends at {}", url.right());
+    }
+
+    #[test]
+    fn spec_0038_ca_04_server_icon_sits_between_the_arrow_and_the_base_url() {
+        for collapsed in [false, true] {
+            let (shapes, _) = header_shapes(720.0, "https://api.exemplo.com", 2, collapsed);
+            let (url, _, _) = painted(&shapes, "https://api.exemplo.com");
+            let icons: Vec<egui::Rect> = shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    // An image is a rect filled with its texture.
+                    egui::Shape::Rect(r) if r.fill_texture_id() != egui::TextureId::default() => {
+                        Some(r.rect.intersect(c.clip_rect))
+                    }
+                    _ => None,
+                })
+                .filter(|r| r.is_positive())
+                .collect();
+            let [arrow, server] = icons[..] else { panic!("expected the arrow and the server icon, got {icons:?}") };
+            assert!(arrow.right() <= METHOD_WIDTH, "arrow at {arrow:?}");
+            assert!(
+                server.left() >= METHOD_WIDTH && server.right() <= url.left(),
+                "server icon at {server:?}, URL at {url:?}"
+            );
+        }
     }
 
     #[test]

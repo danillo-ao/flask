@@ -493,6 +493,8 @@ pub enum Icon {
     LayoutBottom,
     LayoutRight,
     Info,
+    /// Three stacked servers (Hugeicons "server-stack-03"): a base URL group (SPEC-0038).
+    ServerStack,
 }
 
 impl Icon {
@@ -523,6 +525,7 @@ impl Icon {
             Self::LayoutBottom => egui::include_image!("../../assets/icons/layout-bottom.svg"),
             Self::LayoutRight => egui::include_image!("../../assets/icons/layout-right.svg"),
             Self::Info => egui::include_image!("../../assets/icons/information-circle.svg"),
+            Self::ServerStack => egui::include_image!("../../assets/icons/server-stack-03.svg"),
         }
     }
 
