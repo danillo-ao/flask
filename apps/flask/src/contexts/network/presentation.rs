@@ -1,8 +1,8 @@
 //! Painel do inspetor de network (SPEC-0004 seção 8).
 use super::application::{HarExport, NetworkAvailability, NetworkFilter, NetworkService, NetworkView, StatusClass};
 use super::domain::{
-    CaptureSummary, Headers, HttpBody, HttpTransaction, Micros, TransactionStatus, classify_body, is_sensitive_header,
-    mask_header, render_body, to_curl,
+    CaptureSummary, Headers, HttpBody, HttpTransaction, Micros, TransactionStatus, classify_body, group_by_base_url,
+    is_sensitive_header, mask_header, render_body, to_curl,
 };
 use crate::shared_kernel::{Preferences, SessionId, theme};
 use chrono::TimeZone;
@@ -13,8 +13,10 @@ use std::sync::Arc;
 pub const UNAVAILABLE: &str = "Network indisponível para este app";
 pub const EMPTY: &str = "Aguardando requisições HTTP feitas com dart:io.";
 pub const NO_MATCH: &str = "Nenhuma requisição corresponde.";
+pub const NO_BASE_URL: &str = "Sem base URL";
 const UNSUPPORTED: &str = "Só aparecem requisições feitas com o HttpClient de dart:io (inclui http e dio). Clientes como cupertino_http e cronet_http, e a plataforma web, não passam por ele.";
 const METHODS: [&str; 5] = ["GET", "POST", "PUT", "DELETE", "PATCH"];
+const COLUMNS: [&str; 7] = ["Método", "URL", "Status", "Tipo", "Tamanho", "Tempo", "Hora"];
 const DETAIL_TABS: [&str; 7] = [
     "Geral",
     "Cabeçalhos da requisição",
@@ -59,6 +61,33 @@ impl DetailPlacement {
     fn parse(value: Option<&str>) -> Self {
         if value == Some("right") { Self::Right } else { Self::Bottom }
     }
+}
+
+/// One line of the table: a transaction, or a base URL group's header when grouped (SPEC-0036).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TableLine {
+    Group { base_url: Option<String>, count: usize, collapsed: bool },
+    Transaction(Arc<HttpTransaction>),
+}
+
+/// The visible transactions as table lines; a collapsed group keeps only its header.
+pub fn table_lines(
+    transactions: &[Arc<HttpTransaction>],
+    grouped: bool,
+    collapsed: &HashSet<Option<String>>,
+) -> Vec<TableLine> {
+    if !grouped {
+        return transactions.iter().cloned().map(TableLine::Transaction).collect();
+    }
+    let mut lines = vec![];
+    for g in group_by_base_url(transactions) {
+        let folded = collapsed.contains(&g.base_url);
+        lines.push(TableLine::Group { base_url: g.base_url, count: g.transactions.len(), collapsed: folded });
+        if !folded {
+            lines.extend(g.transactions.into_iter().map(TableLine::Transaction));
+        }
+    }
+    lines
 }
 
 /// Tallest the bottom detail panel may grow in an area `available` high, so the table never ends up under it.
@@ -144,12 +173,14 @@ fn format_clock(us: Micros) -> String {
 }
 
 /// Host and path of the URL column, cut to `max` characters from the left: the end of the path is what tells
-/// the requests to one host apart. An unparsable URI is all path.
-fn url_tail(uri: &str, max: usize) -> (String, String) {
+/// the requests to one host apart. An unparsable URI is all path. Without `with_host` (grouped by base URL,
+/// SPEC-0036) the host is left out, as the group's header shows it.
+fn url_tail(uri: &str, max: usize, with_host: bool) -> (String, String) {
     let (host, path) = url::Url::parse(uri)
         .ok()
         .and_then(|u| Some((u.host_str()?.to_string(), u.path().to_string())))
         .unwrap_or_else(|| (String::new(), uri.to_string()));
+    let host = if with_host { host } else { String::new() };
     let (h, p) = (host.chars().count(), path.chars().count());
     if h + p <= max {
         return (host, path);
@@ -188,6 +219,9 @@ pub struct NetworkPanel {
     /// When "Copiar" was clicked (egui time), for the 2 s "Copiado".
     copied_at: Option<f64>,
     revealed: Revealed,
+    /// "Agrupar por base URL" and the groups folded by the user, by base URL (SPEC-0036).
+    grouped: bool,
+    collapsed: HashSet<Option<String>>,
     placement: DetailPlacement,
     /// Where the placement is kept between launches; `None` keeps it for this run only.
     prefs: Option<Preferences>,
@@ -228,6 +262,9 @@ impl NetworkPanel {
                 ui.label(theme::muted(format!("{} de {}", view.transactions.len(), view.total_count)));
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
                     Self::filters(ui, svc, id, &view, &mut filter);
+                    if theme::switch(ui, self.grouped, "Agrupar por base URL") {
+                        self.grouped = !self.grouped;
+                    }
                 });
             });
         });
@@ -342,19 +379,27 @@ impl NetworkPanel {
             ui.label(theme::small(summary_line(&view.summary)).color(theme::MUTED));
         });
         egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
-            self.table(ui, svc, id, &view.transactions, view.selected.as_ref().map(|s| s.key.as_str()));
+            let lines = table_lines(&view.transactions, self.grouped, &self.collapsed);
+            let selected = view.selected.as_ref().map(|s| s.key.as_str());
+            if let Some(base_url) = self.table(ui, svc, id, &lines, selected)
+                && !self.collapsed.remove(&base_url)
+            {
+                self.collapsed.insert(base_url);
+            }
         });
     }
 
+    /// Returns the base URL of the group header clicked this frame, to fold or unfold.
     fn table(
         &self,
         ui: &mut egui::Ui,
         svc: &Arc<NetworkService>,
         id: &SessionId,
-        rows: &[Arc<HttpTransaction>],
+        lines: &[TableLine],
         selected: Option<&str>,
-    ) {
+    ) -> Option<Option<String>> {
         use egui_extras::{Column, TableBuilder};
+        let mut toggled = None;
         let head = |ui: &mut egui::Ui, h: &str| {
             ui.label(theme::small(h));
         };
@@ -380,13 +425,21 @@ impl NetworkPanel {
             .column(Column::exact(80.0))
             .column(Column::exact(72.0))
             .header(32.0, |mut h| {
-                for t in ["Método", "URL", "Status", "Tipo", "Tamanho", "Tempo", "Hora"] {
+                for t in COLUMNS {
                     h.col(|ui| head(ui, t));
                 }
             })
             .body(|body| {
-                body.rows(theme::ROW_HEIGHT, rows.len(), |mut row| {
-                    let t = &rows[row.index()];
+                body.rows(theme::ROW_HEIGHT, lines.len(), |mut row| {
+                    let t = match &lines[row.index()] {
+                        TableLine::Transaction(t) => t,
+                        TableLine::Group { base_url, count, collapsed } => {
+                            if group_header(&mut row, base_url.as_deref(), *count, *collapsed) {
+                                toggled = Some(base_url.clone());
+                            }
+                            return;
+                        }
+                    };
                     row.set_selected(selected == Some(t.key.as_str()));
                     let slow = t.is_slow();
                     row.col(|ui| {
@@ -394,7 +447,7 @@ impl NetworkPanel {
                     });
                     row.col(|ui| {
                         let glyph = ui.fonts(|f| f.glyph_width(&egui::FontId::monospace(12.0), '0'));
-                        let (host, path) = url_tail(&t.uri, (ui.available_width() / glyph) as usize);
+                        let (host, path) = url_tail(&t.uri, (ui.available_width() / glyph) as usize, !self.grouped);
                         ui.spacing_mut().item_spacing.x = 0.0;
                         ui.label(theme::mono(host).color(theme::TEXT_SOFT));
                         ui.label(theme::mono(path));
@@ -422,6 +475,7 @@ impl NetworkPanel {
                     }
                 });
             });
+        toggled
     }
 
     fn unsupported(&mut self, ui: &mut egui::Ui) {
@@ -502,6 +556,33 @@ impl NetworkPanel {
         ui.add_space(6.0);
         ui.add(egui::Label::new(theme::mono(cmd)).wrap());
     }
+}
+
+/// Header line of a base URL group (SPEC-0036): the fold arrow, then the base URL and its count in the URL
+/// column. Returns true when clicked (fold or unfold).
+fn group_header(
+    row: &mut egui_extras::TableRow<'_, '_>,
+    base_url: Option<&str>,
+    count: usize,
+    collapsed: bool,
+) -> bool {
+    row.set_overline(true);
+    row.col(|ui| {
+        let icon = if collapsed { theme::Icon::ChevronRight } else { theme::Icon::ChevronDown };
+        ui.add(icon.image(12.0, theme::TEXT_SOFT));
+    });
+    row.col(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.label(match base_url {
+            Some(b) => theme::mono(b).color(theme::TEXT),
+            None => theme::small(NO_BASE_URL).color(theme::TEXT_SOFT),
+        });
+        ui.label(theme::small(count.to_string()).color(theme::MUTED));
+    });
+    for _ in 2..COLUMNS.len() {
+        row.col(|_| {});
+    }
+    row.response().on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 fn general(ui: &mut egui::Ui, t: &HttpTransaction) {
@@ -682,16 +763,93 @@ mod tests {
         assert_eq!(format_size(None), "—");
         assert_eq!(format_size(Some(512)), "512 B");
         assert_eq!(format_size(Some(2048)), "2.0 KB");
-        assert_eq!(url_tail("http://api.test/v1/x?q=1", 40), ("api.test".into(), "/v1/x".into()));
+        assert_eq!(url_tail("http://api.test/v1/x?q=1", 40, true), ("api.test".into(), "/v1/x".into()));
     }
 
     #[test]
     fn url_column_cuts_from_the_left_to_keep_the_end_of_the_path() {
         let u = "https://api.financee.grunkle.com.br/categories";
-        assert_eq!(url_tail(u, 24), ("…unkle.com.br".into(), "/categories".into()));
+        assert_eq!(url_tail(u, 24, true), ("…unkle.com.br".into(), "/categories".into()));
         let u = "https://fpxihazvajjedyjtxhe.supabase.co/rest/v1/use-terms-versions";
-        assert_eq!(url_tail(u, 24), ("…".into(), "t/v1/use-terms-versions".into()));
-        assert_eq!(url_tail(u, 0), ("…".into(), String::new()));
+        assert_eq!(url_tail(u, 24, true), ("…".into(), "t/v1/use-terms-versions".into()));
+        assert_eq!(url_tail(u, 0, true), ("…".into(), String::new()));
+    }
+
+    #[test]
+    fn spec_0036_ca_07_grouped_url_column_shows_only_the_path() {
+        let u = "https://api.exemplo.com/v1/pedidos";
+        assert_eq!(url_tail(u, 40, false), (String::new(), "/v1/pedidos".into()));
+        assert_eq!(url_tail(u, 40, true), ("api.exemplo.com".into(), "/v1/pedidos".into()));
+        assert_eq!(url_tail(u, 6, false), ("…".into(), "didos".into()));
+    }
+
+    fn at(uri: &str, start: Micros, code: i64) -> Arc<HttpTransaction> {
+        let r = crate::contexts::network::domain::HttpRecord {
+            id: format!("{start}"),
+            method: "GET".into(),
+            uri: uri.into(),
+            start_time: start,
+            end_time: Some(start + 1),
+            status_code: Some(code),
+            ..Default::default()
+        };
+        Arc::new(HttpTransaction::from_record(0, &r, None, true))
+    }
+
+    fn headers(lines: &[TableLine]) -> Vec<(Option<&str>, usize)> {
+        lines
+            .iter()
+            .filter_map(|l| match l {
+                TableLine::Group { base_url, count, .. } => Some((base_url.as_deref(), *count)),
+                TableLine::Transaction(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn spec_0036_ca_05_groups_hold_only_the_visible_transactions() {
+        let capture = [
+            at("https://api.exemplo.com/a", 1, 500),
+            at("https://cdn.exemplo.com/x.webp", 2, 200),
+            at("https://api.exemplo.com/b", 3, 200),
+            at("https://api.exemplo.com/c", 4, 404),
+        ];
+        let filter = NetworkFilter { only_errors: true, ..Default::default() };
+        let visible: Vec<_> = capture.iter().filter(|t| filter.matches(t)).cloned().collect();
+        let lines = table_lines(&visible, true, &HashSet::new());
+        assert_eq!(headers(&lines), [(Some("https://api.exemplo.com"), 2)]);
+        assert_eq!(lines.len(), 3);
+    }
+
+    #[test]
+    fn spec_0036_ca_06_a_collapsed_group_hides_its_transactions_and_keeps_counting() {
+        let mut visible = vec![at("https://api.exemplo.com/a", 1, 200), at("https://cdn.exemplo.com/x.webp", 2, 200)];
+        let collapsed = HashSet::from([Some("https://api.exemplo.com".to_string())]);
+        let shown = |lines: &[TableLine]| -> Vec<String> {
+            lines
+                .iter()
+                .filter_map(|l| match l {
+                    TableLine::Transaction(t) => Some(t.uri.clone()),
+                    TableLine::Group { .. } => None,
+                })
+                .collect()
+        };
+        let lines = table_lines(&visible, true, &collapsed);
+        assert_eq!(headers(&lines), [(Some("https://api.exemplo.com"), 1), (Some("https://cdn.exemplo.com"), 1)]);
+        assert_eq!(shown(&lines), ["https://cdn.exemplo.com/x.webp"]);
+        assert!(matches!(lines[0], TableLine::Group { collapsed: true, .. }));
+
+        visible.push(at("https://api.exemplo.com/b", 3, 200));
+        let lines = table_lines(&visible, true, &collapsed);
+        assert_eq!(headers(&lines)[0], (Some("https://api.exemplo.com"), 2));
+        assert_eq!(shown(&lines), ["https://cdn.exemplo.com/x.webp"]);
+    }
+
+    #[test]
+    fn spec_0036_ungrouped_table_is_the_plain_list() {
+        let visible = vec![at("https://b.test/1", 1, 200), at("https://a.test/2", 2, 200)];
+        let lines = table_lines(&visible, false, &HashSet::from([Some("https://b.test".to_string())]));
+        assert_eq!(lines, visible.into_iter().map(TableLine::Transaction).collect::<Vec<_>>());
     }
 
     #[test]

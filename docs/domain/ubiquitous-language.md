@@ -84,6 +84,7 @@ Glossário único do projeto. Docs, specs, código, interface e conversas usam e
 | Requisição com erro | `isError` | Network | Transação `failed` ou `completed` com `statusCode ≥ 400`. |
 | Cabeçalho sensível | `isSensitiveHeader` | Network | `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` ou `X-Api-Key`, sem diferenciar maiúsculas. |
 | Posição dos detalhes | `DetailPlacement` | Network | Onde o painel de detalhes da transação aparece na tela de Requisições: embaixo da tabela (`Bottom`) ou à direita dela (`Right`). |
+| Base URL | `base_url` | Network | Esquema, host e porta da URL de uma transação, sem caminho, query, fragmento nem credenciais; a porta só aparece quando não é a padrão do esquema (SPEC-0036). |
 | Gravação de log em disco | `LogFileSink` | Console | Arquivo local, ligado pelo usuário para uma sessão, que recebe cada entrada nova do console. |
 | Faixa de nível | `LevelBand` | Console | Agrupamento dos níveis para a interface: `fine` (finest, finer, fine), `config`, `info`, `warning`, `severe` (severe, shout). |
 | Frames mais lentos | `SlowestFrames` | Performance | Os 10 frames retidos de maior tempo total, do maior para o menor. |
