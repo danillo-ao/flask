@@ -32,6 +32,10 @@ fn samples() -> Value {
 }
 
 async fn rig(profiler_on: bool, max: Duration) -> Rig {
+    rig_with(profiler_on, max, samples()).await
+}
+
+async fn rig_with(profiler_on: bool, max: Duration, samples: Value) -> Rig {
     let (vm, bus) = (FakeVm::start().await, EventBus::default());
     let clock = Arc::new(AtomicI64::new(1000));
     vm.set_custom(move |m, _| match m {
@@ -41,7 +45,7 @@ async fn rig(profiler_on: bool, max: Duration) -> Rig {
             Some(Ok(json!({"type": "Timestamp", "timestamp": clock.fetch_add(1000, Ordering::SeqCst).to_string()})))
         }
         "setFlag" | "clearCpuSamples" => Some(Ok(json!({"type": "Success"}))),
-        "getCpuSamples" => Some(Ok(samples())),
+        "getCpuSamples" => Some(Ok(samples.clone())),
         _ => None,
     });
     let sessions = SessionService::new(Arc::new(VmServiceGatewayImpl::default()), bus.clone(), Duration::from_secs(5));
@@ -96,6 +100,25 @@ async fn spec_0005_ca_05_stop_fetches_samples_for_the_recorded_interval_and_buil
     let t = v.trees.unwrap();
     assert_eq!(t.top_down.find(&[1]).unwrap().total, 750);
     assert_eq!(t.top_down.find(&[1, 0]).unwrap().self_time, 500);
+}
+
+#[tokio::test]
+async fn spec_0005_ca_05_a_profile_larger_than_16_mib_keeps_the_session() {
+    // A real Flutter app in debug answers with ~17 MiB, mostly the function table.
+    let padding = "x".repeat(1_000);
+    let functions: Vec<Value> = (0..20_000)
+        .map(|i| json!({"resolvedUrl": "package:app/f.dart", "function": {"name": format!("f{i}_{padding}")}}))
+        .collect();
+    let mut big = samples();
+    big["functions"] = Value::Array(functions);
+    big["samples"] = json!([{"timestamp": 1000, "stack": [0]}]);
+    assert!(big.to_string().len() > 16 << 20);
+    let r = rig_with(true, Duration::from_secs(60), big).await;
+    record(&r).await;
+    r.cpu.stop_recording(&r.id).await;
+    let v = r.cpu.view(&r.id);
+    assert_eq!(v.state, RecordingState::Ready, "{:?}", v.failure);
+    assert_eq!(v.trees.unwrap().profile.functions.len(), 20_000);
 }
 
 #[tokio::test]
