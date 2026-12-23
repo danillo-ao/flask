@@ -17,15 +17,9 @@ pub const NO_BASE_URL: &str = "Sem base URL";
 const UNSUPPORTED: &str = "Só aparecem requisições feitas com o HttpClient de dart:io (inclui http e dio). Clientes como cupertino_http e cronet_http, e a plataforma web, não passam por ele.";
 const METHODS: [&str; 5] = ["GET", "POST", "PUT", "DELETE", "PATCH"];
 const COLUMNS: [&str; 7] = ["Método", "URL", "Status", "Tipo", "Tamanho", "Tempo", "Hora"];
-const DETAIL_TABS: [&str; 7] = [
-    "Geral",
-    "Cabeçalhos da requisição",
-    "Corpo da requisição",
-    "Cabeçalhos da resposta",
-    "Corpo da resposta",
-    "Fases",
-    "cURL",
-];
+/// Fixed in English, the names every HTTP inspector uses (SPEC-0037).
+const DETAIL_TABS: [&str; 7] =
+    ["General", "Request Headers", "Request Body", "Response Headers", "Response Body", "Timing", "cURL"];
 /// "Copiado" stays this long on the cURL button.
 const COPIED_FOR: f64 = 2.0;
 /// Room the table keeps under a bottom detail panel: summary line, header and a couple of rows.
@@ -262,9 +256,13 @@ impl NetworkPanel {
                 ui.label(theme::muted(format!("{} de {}", view.transactions.len(), view.total_count)));
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
                     Self::filters(ui, svc, id, &view, &mut filter);
-                    if theme::switch(ui, self.grouped, "Agrupar por base URL") {
-                        self.grouped = !self.grouped;
-                    }
+                    // Sized to its label, as the console's "Agrupar por logger": a bare switch takes the whole row.
+                    ui.add_space(4.0);
+                    ui.allocate_ui(egui::vec2(186.0, theme::ROW_HEIGHT), |ui| {
+                        if theme::switch(ui, self.grouped, "Agrupar por base URL") {
+                            self.grouped = !self.grouped;
+                        }
+                    });
                 });
             });
         });
@@ -695,6 +693,13 @@ mod tests {
             std::fs::write(&path, c).unwrap();
         }
         (Preferences::new(path.clone()), path)
+    }
+
+    #[test]
+    fn spec_0037_ca_01_detail_tabs_are_named_in_english() {
+        let names =
+            ["General", "Request Headers", "Request Body", "Response Headers", "Response Body", "Timing", "cURL"];
+        assert_eq!(DETAIL_TABS, names);
     }
 
     #[test]
