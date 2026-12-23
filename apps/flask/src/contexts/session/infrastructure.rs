@@ -15,6 +15,11 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+/// Largest VM Service reply accepted. `getCpuSamples` carries the whole function table
+/// (about 17 MiB for a small Flutter app in debug), above tungstenite's 16 MiB frame default.
+pub const MAX_VM_MESSAGE_BYTES: usize = 512 << 20;
 
 /// VM Service methods Flask never calls (SPEC-0002 sections 7 and 9).
 /// Execution control belongs to the IDE.
@@ -130,7 +135,11 @@ impl VmServiceClient {
     /// Opens the socket. `on_method` observes every outgoing method name
     /// (after the guard accepted it); used by tests.
     pub async fn open(uri: &str, on_method: Option<MethodObserver>) -> Result<Self, String> {
-        let (socket, _) = tokio_tungstenite::connect_async(uri).await.map_err(|e| e.to_string())?;
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_VM_MESSAGE_BYTES))
+            .max_frame_size(Some(MAX_VM_MESSAGE_BYTES));
+        let (socket, _) =
+            tokio_tungstenite::connect_async_with_config(uri, Some(config), false).await.map_err(|e| e.to_string())?;
         let (mut sink, mut stream) = socket.split();
         let (out, mut out_rx) = mpsc::unbounded_channel::<Message>();
         let inner = Arc::new(Inner {
@@ -153,12 +162,16 @@ impl VmServiceClient {
         let reader = {
             let inner = inner.clone();
             tokio::spawn(async move {
-                while let Some(Ok(msg)) = stream.next().await {
+                while let Some(msg) = stream.next().await {
                     match msg {
-                        Message::Text(t) => inner.on_message(&t),
-                        Message::Binary(b) => inner.on_message(&String::from_utf8_lossy(&b)),
-                        Message::Close(_) => break,
-                        _ => {}
+                        Ok(Message::Text(t)) => inner.on_message(&t),
+                        Ok(Message::Binary(b)) => inner.on_message(&String::from_utf8_lossy(&b)),
+                        Ok(Message::Close(_)) => break,
+                        Ok(_) => {}
+                        Err(e) => {
+                            eprintln!("Flask perdeu a conexão com o VM Service: {e}");
+                            break;
+                        }
                     }
                 }
                 inner.mark_closed();
