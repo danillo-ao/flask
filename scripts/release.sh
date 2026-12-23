@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Local release: builds Flask-<version>.dmg and, when the extension changed since the previous
 # release, flask-bridge-<ext version>.vsix; creates the annotated tag v<version>, pushes it and
-# publishes a GitHub release with the built files (gh).
+# publishes a GitHub release with the built files (gh); then commits and pushes to main the README's
+# download links pointing at that release.
 # <version> comes from apps/flask/Cargo.toml; <ext version> from the extension's package.json.
 # Signing/notarization follow build-dmg.sh (FLASK_SIGN_IDENTITY, FLASK_NOTARY_PROFILE).
 set -euo pipefail
@@ -52,3 +53,17 @@ git tag -a "$tag" -m "Flask $version"
 git push origin "$tag" || { git tag -d "$tag" >/dev/null; die "falha ao enviar a tag $tag"; }
 gh release create "$tag" "${assets[@]}" --verify-tag --title "Flask $version" --generate-notes ||
   die "tag $tag enviada, mas a release falhou; refaça com: gh release create $tag ${assets[*]} --verify-tag --title 'Flask $version' --generate-notes"
+
+# Only now that the release exists, point the README's download links at it. The .vsix link keeps
+# naming the last release that shipped one.
+links=(-e "s|\[Flask-[^]]*\.dmg\]\(\.\./\.\./releases/download/[^)]*\)|[Flask-$version.dmg](../../releases/download/$tag/Flask-$version.dmg)|")
+if [[ -n "$with_ext" ]]; then
+  links+=(-e "s|\[flask-bridge-[^]]*\.vsix\]\(\.\./\.\./releases/download/[^)]*\)|[flask-bridge-$ext_version.vsix](../../releases/download/$tag/flask-bridge-$ext_version.vsix)|")
+fi
+sed -E "${links[@]}" README.md >README.md.tmp && mv README.md.tmp README.md
+if git diff --quiet -- README.md; then
+  echo "release: aviso: nenhum link de download encontrado no README.md" >&2
+else
+  git commit --quiet -m "docs(readme): aponta os downloads para a release $tag" -- README.md
+  git push --quiet origin main || die "release publicada, mas o push do README falhou; rode: git push origin main"
+fi
