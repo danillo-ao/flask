@@ -215,8 +215,9 @@ impl FlaskApp {
             .frame(theme::bar(theme::WELL, egui::Margin { left: 8, right: 8, top: 12, bottom: 12 }))
             .show_separator_line(true)
             .show_inside(ui, |ui| {
+                let picker = &mut self.sidebar.picker;
                 let action = if collapse >= 1.0 {
-                    session_ui::show_compact(ui, snap)
+                    session_ui::show_compact(ui, snap, picker)
                 } else {
                     at_width(ui, theme::SIDEBAR_WIDTH - 16.0, |ui| {
                         ui.horizontal(|ui| {
@@ -224,8 +225,8 @@ impl FlaskApp {
                             ui.label(theme::small("Apps"));
                         });
                         ui.add_space(2.0);
-                        // No ScrollArea: inside a bottom panel it would be capped at the panel's first-frame height.
-                        session_ui::show(ui, snap)
+                        // One card whatever the number of apps: the rest open in the picker (SPEC-0040).
+                        session_ui::show(ui, snap, picker)
                     })
                 };
                 match action {

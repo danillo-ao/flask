@@ -503,6 +503,8 @@ pub enum Icon {
     PanelLeftOpen,
     /// Panel with an arrow pointing right (Hugeicons names it "close").
     PanelLeftClose,
+    /// Chevrons up and down: a control that opens a list to choose from (SPEC-0040).
+    UnfoldMore,
 }
 
 impl Icon {
@@ -536,6 +538,7 @@ impl Icon {
             Self::ServerStack => egui::include_image!("../../assets/icons/server-stack-03.svg"),
             Self::PanelLeftOpen => egui::include_image!("../../assets/icons/panel-left-open.svg"),
             Self::PanelLeftClose => egui::include_image!("../../assets/icons/panel-left-close.svg"),
+            Self::UnfoldMore => egui::include_image!("../../assets/icons/unfold-more.svg"),
         }
     }
 
