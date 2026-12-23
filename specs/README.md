@@ -14,7 +14,7 @@ Este índice **não** é imutável: atualize-o no mesmo PR que cria uma spec ou 
 | Spec | Título | Contexto | Status | Depende de | Alterada por |
 |---|---|---|---|---|---|
 | [SPEC-0001](SPEC-0001-ide-bridge.md) | Bridge entre VS Code e Flask | Bridge | Implementada | — | 0015, 0023, 0024, 0025, 0026 |
-| [SPEC-0002](SPEC-0002-debug-session-attachment.md) | Anexação à sessão de debug | Session | Implementada | 0001 | 0019, 0024, 0025, 0026 |
+| [SPEC-0002](SPEC-0002-debug-session-attachment.md) | Anexação à sessão de debug | Session | Implementada | 0001 | 0019, 0024, 0025, 0026, 0039, 0040 |
 | [SPEC-0003](SPEC-0003-debug-console.md) | Debug console | Console | Implementada | 0002 | 0011, 0029, 0030 |
 | [SPEC-0004](SPEC-0004-network-inspector.md) | Inspetor de network | Network | Implementada | 0002 | 0027, 0028, 0034, 0036, 0037 |
 | [SPEC-0005](SPEC-0005-cpu-profiler.md) | CPU profiler | CPU Profiler | Implementada | 0002 | — |
@@ -48,8 +48,11 @@ Este índice **não** é imutável: atualize-o no mesmo PR que cria uma spec ou 
 | [SPEC-0033](SPEC-0033-inspector-toolbar-shortcuts.md) | Atalhos na barra do inspector: expandir tudo, debug paint e rebuilds | Inspector | Implementada | 0007, 0009, 0010, 0018 | — |
 | [SPEC-0034](SPEC-0034-network-detail-placement.md) | Posição do painel de detalhes das requisições | Network | Implementada | 0004 | — |
 | [SPEC-0035](SPEC-0035-about-and-self-update.md) | Aba Sobre e atualização automática | Update | Implementada | — | — |
-| [SPEC-0036](SPEC-0036-network-group-by-base-url.md) | Agrupar requisições por base URL | Network | Implementada | 0004 | — |
+| [SPEC-0036](SPEC-0036-network-group-by-base-url.md) | Agrupar requisições por base URL | Network | Implementada | 0004 | 0038 |
 | [SPEC-0037](SPEC-0037-network-detail-tabs-in-english.md) | Nomes das abas do detalhe da requisição em inglês | Network | Implementada | 0004 | — |
+| [SPEC-0038](SPEC-0038-network-group-header-band.md) | Cabeçalho de grupo destacado na tabela de requisições | Network | Implementada | 0036 | — |
+| [SPEC-0039](SPEC-0039-collapsible-sidebar.md) | Recolher o menu lateral até os ícones | Session | Implementada | 0002, 0035 | 0040 |
+| [SPEC-0040](SPEC-0040-floating-app-picker.md) | Seletor flutuante de apps | Session | Implementada | 0002, 0026, 0039 | — |
 
 ## Ordem sugerida de implementação
 

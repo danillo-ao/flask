@@ -42,6 +42,8 @@ pub const WARN_BG: Color32 = Color32::from_rgb(0x34, 0x24, 0x0c);
 pub const TOP_BAR_HEIGHT: f32 = 48.0;
 pub const STATUS_BAR_HEIGHT: f32 = 26.0;
 pub const SIDEBAR_WIDTH: f32 = 224.0;
+/// Icons only: a nav icon sits 28 pt from the left edge in both widths, so it stays put (SPEC-0039).
+pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 56.0;
 pub const CONTROL_HEIGHT: f32 = 28.0;
 pub const ROW_HEIGHT: f32 = 28.0;
 /// One radius per nesting level: panel, control, chip.
@@ -51,6 +53,8 @@ pub const RADIUS_CHIP: u8 = 3;
 /// State changes (hover, switch, tab ink): short, strong ease-out, interruptible.
 pub const DUR_MICRO: f32 = 0.12;
 pub const DUR_SHORT: f32 = 0.16;
+/// A panel changing width (the sidebar collapsing).
+pub const DUR_PANEL: f32 = 0.2;
 pub const EASE_OUT: fn(f32) -> f32 = egui::emath::easing::exponential_out;
 
 const READING: &str = "reading";
@@ -493,6 +497,14 @@ pub enum Icon {
     LayoutBottom,
     LayoutRight,
     Info,
+    /// Three stacked servers (Hugeicons "server-stack-03"): a base URL group (SPEC-0038).
+    ServerStack,
+    /// Panel with an arrow pointing left (Hugeicons names it "open").
+    PanelLeftOpen,
+    /// Panel with an arrow pointing right (Hugeicons names it "close").
+    PanelLeftClose,
+    /// Chevrons up and down: a control that opens a list to choose from (SPEC-0040).
+    UnfoldMore,
 }
 
 impl Icon {
@@ -523,6 +535,10 @@ impl Icon {
             Self::LayoutBottom => egui::include_image!("../../assets/icons/layout-bottom.svg"),
             Self::LayoutRight => egui::include_image!("../../assets/icons/layout-right.svg"),
             Self::Info => egui::include_image!("../../assets/icons/information-circle.svg"),
+            Self::ServerStack => egui::include_image!("../../assets/icons/server-stack-03.svg"),
+            Self::PanelLeftOpen => egui::include_image!("../../assets/icons/panel-left-open.svg"),
+            Self::PanelLeftClose => egui::include_image!("../../assets/icons/panel-left-close.svg"),
+            Self::UnfoldMore => egui::include_image!("../../assets/icons/unfold-more.svg"),
         }
     }
 
@@ -578,10 +594,19 @@ pub fn search_field(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32
     inner.inner
 }
 
+/// What a nav row is called for screen readers and, with the sidebar collapsed, on hover:
+/// the label, then the badge's text when there is one (SPEC-0039 CA-09).
+pub fn nav_hint(label: &str, badge: Option<&str>) -> String {
+    badge.map_or_else(|| label.to_string(), |b| format!("{label}, {b}"))
+}
+
 /// Sidebar navigation row: icon, label, full width. The current row is lifted, its icon amber and
 /// marked by an amber bar on the left edge. `badge` puts an amber dot at the right end, its text
-/// spoken with the label and shown on hover. Returns true when clicked.
-pub fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool, badge: Option<&str>) -> bool {
+/// spoken with the label and shown on hover. `collapse` is the sidebar's collapse progress
+/// (SPEC-0039): the label fades as the edge covers it, and at 1 the row is its icon alone, the
+/// label on hover and the dot on the icon's corner. Returns true when clicked.
+pub fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool, badge: Option<&str>, collapse: f32) -> bool {
+    let compact = collapse >= 1.0;
     let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
     let t = ui.ctx().animate_bool_with_time_and_easing(r.id, r.hovered() && !on, DUR_MICRO, EASE_OUT);
     let radius = CornerRadius::same(RADIUS_CONTROL);
@@ -602,21 +627,31 @@ pub fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool, badge: Opt
     let icon_rect =
         egui::Rect::from_center_size(egui::pos2(rect.left() + 20.0, rect.center().y), egui::vec2(16.0, 16.0));
     icon.image(16.0, icon_color).paint_at(ui, icon_rect);
-    ui.painter().text(
-        egui::pos2(rect.left() + 38.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(13.0),
-        color,
-    );
+    if !compact {
+        // Clipped to the row, so a label the moving edge covers never spills past the row's fill.
+        ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).text(
+            egui::pos2(rect.left() + 38.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(13.0),
+            color.gamma_multiply(1.0 - collapse),
+        );
+    }
     // State indication, rare: a short fade in, interrupted cleanly if the state flips back.
     let shown = ui.ctx().animate_bool_with_time_and_easing(r.id.with("badge"), badge.is_some(), DUR_SHORT, EASE_OUT);
     if shown > 0.0 {
-        ui.painter().circle_filled(egui::pos2(rect.right() - 14.0, rect.center().y), 3.5, ACCENT.gamma_multiply(shown));
+        let dot = if compact {
+            icon_rect.right_top() + egui::vec2(-1.0, 2.0)
+        } else {
+            // While the edge closes in, the dot is covered by it rather than sliding over the icon.
+            egui::pos2((rect.right() - 14.0).max(icon_rect.right() + 8.0), rect.center().y)
+        };
+        ui.painter().circle_filled(dot, 3.5, ACCENT.gamma_multiply(shown));
     }
-    let spoken = badge.map_or_else(|| label.to_string(), |b| format!("{label}, {b}"));
+    let spoken = nav_hint(label, badge);
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, &spoken));
     let r = match badge {
+        _ if compact => r.on_hover_text(spoken),
         Some(b) => r.on_hover_text(b),
         None => r,
     };

@@ -184,6 +184,7 @@ struct FlaskApp {
     call_stack: CallStackPanel,
     bridge: bridge_ui::BridgePanel,
     launch: bridge_ui::LaunchPanel,
+    sidebar: session_ui::Sidebar,
 }
 
 impl Tab {
@@ -207,35 +208,60 @@ impl Tab {
 }
 
 impl FlaskApp {
-    fn sidebar(&mut self, ui: &mut egui::Ui, snap: &SessionsSnapshot) {
+    /// `collapse` is the sidebar's collapse progress (SPEC-0039): below 1 everything keeps its
+    /// expanded layout and the narrowing edge covers it; at 1 the sidebar is icons only.
+    fn sidebar(&mut self, ui: &mut egui::Ui, snap: &SessionsSnapshot, collapse: f32, now: f64) {
         egui::TopBottomPanel::bottom("apps")
             .frame(theme::bar(theme::WELL, egui::Margin { left: 8, right: 8, top: 12, bottom: 12 }))
             .show_separator_line(true)
             .show_inside(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_space(8.0);
-                    ui.label(theme::small("Apps"));
-                });
-                ui.add_space(2.0);
-                // No ScrollArea: inside a bottom panel it would be capped at the panel's first-frame height.
-                match session_ui::show(ui, snap) {
+                let picker = &mut self.sidebar.picker;
+                let action = if collapse >= 1.0 {
+                    session_ui::show_compact(ui, snap, picker)
+                } else {
+                    at_width(ui, theme::SIDEBAR_WIDTH - 16.0, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            ui.label(theme::small("Apps"));
+                        });
+                        ui.add_space(2.0);
+                        // One card whatever the number of apps: the rest open in the picker (SPEC-0040).
+                        session_ui::show(ui, snap, picker)
+                    })
+                };
+                match action {
                     Some(session_ui::SidebarAction::Select(id)) => self.svc.sessions.select(&id),
                     Some(session_ui::SidebarAction::Remove(id)) => self.svc.sessions.remove(&id),
                     None => {}
                 }
             });
-        // Brand row as tall as the title bar, so their hairlines meet across the window.
+        // Brand row as tall as the title bar, so their hairlines meet across the window. The right
+        // margin centres the toggle in the collapsed width, so it rides the edge without a jump.
         egui::TopBottomPanel::top("brand")
             .exact_height(theme::TOP_BAR_HEIGHT)
-            .frame(theme::bar(theme::WELL, egui::Margin::symmetric(16, 0)))
+            .frame(theme::bar(theme::WELL, egui::Margin { left: 16, right: 14, top: 0, bottom: 0 }))
             .show_separator_line(true)
             .show_inside(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.add(theme::app_icon(22.0));
-                    ui.label(egui::RichText::new("flask").size(16.0).strong().color(theme::HEADING));
-                    ui.label(theme::small("debug tool"));
+                let row = ui.max_rect();
+                let toggle = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    session_ui::sidebar_toggle(ui, self.sidebar.mode())
                 });
+                if toggle.inner {
+                    self.sidebar.toggle(now);
+                }
+                if collapse < 1.0 {
+                    // A child that takes no space: the brand is cut off by the toggle, never widens the sidebar.
+                    let room =
+                        egui::Rect::from_min_max(row.min, egui::pos2(toggle.response.rect.left() - 8.0, row.max.y));
+                    let mut brand = ui.new_child(
+                        egui::UiBuilder::new().max_rect(room).layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    brand.set_clip_rect(room.intersect(ui.clip_rect()));
+                    brand.spacing_mut().item_spacing.x = 8.0;
+                    brand.add(theme::app_icon(22.0));
+                    brand.label(egui::RichText::new("flask").size(16.0).strong().color(theme::HEADING));
+                    brand.label(theme::small("debug tool"));
+                }
             });
         let restart_pending = about_ui::needs_restart(&self.svc.update.view().state);
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
@@ -250,13 +276,24 @@ impl FlaskApp {
                         ui.add_space(8.0);
                     }
                     let badge = (tab == Tab::About && restart_pending).then_some(about_ui::NAV_HINT);
-                    if theme::nav_item(ui, icon, label, self.tab == tab, badge) {
+                    if theme::nav_item(ui, icon, label, self.tab == tab, badge, collapse) {
                         self.tab = tab;
                     }
                 }
             });
         });
     }
+}
+
+/// Lays `add` out `width` wide even when `ui` is narrower, the overflow cut off by the panel's clip,
+/// and takes only the visible part of the space, so a narrowing panel is never pushed back out.
+fn at_width<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, ui.available_height()));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(*ui.layout()));
+    let inner = add(&mut child);
+    let used = child.min_rect();
+    ui.advance_cursor_after_rect(used.intersect(egui::Rect::everything_left_of(ui.max_rect().right())));
+    inner
 }
 
 impl eframe::App for FlaskApp {
@@ -279,11 +316,16 @@ impl eframe::App for FlaskApp {
                     });
                 });
             });
+        let now = ctx.input(|i| i.time);
+        let collapse = self.sidebar.progress(now);
+        if self.sidebar.is_animating(now) {
+            ctx.request_repaint();
+        }
         egui::SidePanel::left("nav")
-            .exact_width(theme::SIDEBAR_WIDTH)
+            .exact_width(session_ui::sidebar_width(collapse))
             .resizable(false)
             .frame(theme::bar(theme::WELL, egui::Margin::ZERO))
-            .show(ctx, |ui| self.sidebar(ui, &snap));
+            .show(ctx, |ui| self.sidebar(ui, &snap, collapse, now));
         let title = Tab::ALL.iter().find(|(t, ..)| *t == self.tab).map_or("", |(_, l, _)| l);
         egui::TopBottomPanel::top("title")
             .exact_height(theme::TOP_BAR_HEIGHT)
@@ -419,14 +461,13 @@ pub fn run() -> eframe::Result {
         options,
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
+            let prefs = || FileDiscoveryStore::default_dir().ok().map(|d| Preferences::new(d.join("preferences.json")));
             Ok(Box::new(FlaskApp {
                 svc,
                 rt,
                 tab: Tab::Console,
                 console: ConsolePanel::default(),
-                network: NetworkPanel::new(
-                    FileDiscoveryStore::default_dir().ok().map(|d| Preferences::new(d.join("preferences.json"))),
-                ),
+                network: NetworkPanel::new(prefs()),
                 cpu: CpuPanel::default(),
                 memory: MemoryPanel::default(),
                 performance: PerformancePanel::default(),
@@ -437,6 +478,7 @@ pub fn run() -> eframe::Result {
                 call_stack: CallStackPanel::default(),
                 bridge: bridge_ui::BridgePanel::default(),
                 launch: bridge_ui::LaunchPanel::default(),
+                sidebar: session_ui::Sidebar::new(prefs()),
             }))
         }),
     )

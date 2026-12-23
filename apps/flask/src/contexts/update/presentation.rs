@@ -234,6 +234,12 @@ mod tests {
     const V: AppVersion = AppVersion { major: 0, minor: 2, patch: 0 };
 
     #[test]
+    fn spec_0039_ca_09_the_collapsed_about_item_tells_of_a_ready_update() {
+        assert_eq!(theme::nav_hint("Sobre", Some(NAV_HINT)), "Sobre, versão nova instalada");
+        assert_eq!(theme::nav_hint("Sobre", None), "Sobre");
+    }
+
+    #[test]
     fn spec_0035_ca_14_identity_shows_flask_the_cargo_version_and_the_description() {
         let running = AppVersion::parse(env!("CARGO_PKG_VERSION")).unwrap();
         assert_eq!(identity(running), ("Flask", env!("CARGO_PKG_VERSION").to_string()));
