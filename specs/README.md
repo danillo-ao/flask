@@ -48,8 +48,9 @@ Este índice **não** é imutável: atualize-o no mesmo PR que cria uma spec ou 
 | [SPEC-0033](SPEC-0033-inspector-toolbar-shortcuts.md) | Atalhos na barra do inspector: expandir tudo, debug paint e rebuilds | Inspector | Implementada | 0007, 0009, 0010, 0018 | — |
 | [SPEC-0034](SPEC-0034-network-detail-placement.md) | Posição do painel de detalhes das requisições | Network | Implementada | 0004 | — |
 | [SPEC-0035](SPEC-0035-about-and-self-update.md) | Aba Sobre e atualização automática | Update | Implementada | — | — |
-| [SPEC-0036](SPEC-0036-network-group-by-base-url.md) | Agrupar requisições por base URL | Network | Implementada | 0004 | — |
+| [SPEC-0036](SPEC-0036-network-group-by-base-url.md) | Agrupar requisições por base URL | Network | Implementada | 0004 | 0038 |
 | [SPEC-0037](SPEC-0037-network-detail-tabs-in-english.md) | Nomes das abas do detalhe da requisição em inglês | Network | Implementada | 0004 | — |
+| [SPEC-0038](SPEC-0038-network-group-header-band.md) | Cabeçalho de grupo destacado na tabela de requisições | Network | Implementada | 0036 | — |
 
 ## Ordem sugerida de implementação
 

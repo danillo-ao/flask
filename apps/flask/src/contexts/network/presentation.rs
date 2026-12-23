@@ -17,6 +17,7 @@ pub const NO_BASE_URL: &str = "Sem base URL";
 const UNSUPPORTED: &str = "Só aparecem requisições feitas com o HttpClient de dart:io (inclui http e dio). Clientes como cupertino_http e cronet_http, e a plataforma web, não passam por ele.";
 const METHODS: [&str; 5] = ["GET", "POST", "PUT", "DELETE", "PATCH"];
 const COLUMNS: [&str; 7] = ["Método", "URL", "Status", "Tipo", "Tamanho", "Tempo", "Hora"];
+const METHOD_WIDTH: f32 = 64.0;
 /// Fixed in English, the names every HTTP inspector uses (SPEC-0037).
 const DETAIL_TABS: [&str; 7] =
     ["General", "Request Headers", "Request Body", "Response Headers", "Response Body", "Timing", "cURL"];
@@ -406,6 +407,8 @@ impl NetworkPanel {
         // always fills its column, so the URL column would never shrink after the area does (detail panel on the
         // right, narrower window) and the table would run under the panel. No column here is resizable or
         // automatic, so dropping the stored widths every frame just lays the columns out from the current width.
+        // The width egui_extras lays the columns out in, so a group header can span the whole row.
+        let width = ui.available_rect_before_wrap().width() - ui.spacing().scroll.allocated_width();
         let table = TableBuilder::new(ui);
         table.reset();
         table
@@ -415,7 +418,7 @@ impl NetworkPanel {
             .striped(false)
             .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::exact(64.0))
+            .column(Column::exact(METHOD_WIDTH))
             .column(Column::remainder().at_least(40.0).clip(true))
             .column(Column::exact(64.0))
             .column(Column::exact(140.0).clip(true))
@@ -432,7 +435,7 @@ impl NetworkPanel {
                     let t = match &lines[row.index()] {
                         TableLine::Transaction(t) => t,
                         TableLine::Group { base_url, count, collapsed } => {
-                            if group_header(&mut row, base_url.as_deref(), *count, *collapsed) {
+                            if group_header(&mut row, width, base_url.as_deref(), *count, *collapsed) {
                                 toggled = Some(base_url.clone());
                             }
                             return;
@@ -556,31 +559,55 @@ impl NetworkPanel {
     }
 }
 
-/// Header line of a base URL group (SPEC-0036): the fold arrow, then the base URL and its count in the URL
-/// column. Returns true when clicked (fold or unfold).
+/// Header line of a base URL group (SPEC-0036, SPEC-0038), drawn over the whole row by `group_band`. Returns true
+/// when clicked (fold or unfold).
 fn group_header(
     row: &mut egui_extras::TableRow<'_, '_>,
+    width: f32,
     base_url: Option<&str>,
     count: usize,
     collapsed: bool,
 ) -> bool {
-    row.set_overline(true);
-    row.col(|ui| {
-        let icon = if collapsed { theme::Icon::ChevronRight } else { theme::Icon::ChevronDown };
-        ui.add(icon.image(12.0, theme::TEXT_SOFT));
-    });
-    row.col(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(match base_url {
-            Some(b) => theme::mono(b).color(theme::TEXT),
-            None => theme::small(NO_BASE_URL).color(theme::TEXT_SOFT),
-        });
-        ui.label(theme::small(count.to_string()).color(theme::MUTED));
-    });
-    for _ in 2..COLUMNS.len() {
+    // No hover fill: the later cells would paint it over the text running across them, and the console's group
+    // header does not light up either.
+    row.set_hovered(false);
+    row.col(|ui| group_band(ui, width, base_url, count, collapsed));
+    for _ in 1..COLUMNS.len() {
         row.col(|_| {});
     }
     row.response().on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// Paints a group header from the Método cell across a row `width` wide: the surface band and its top line, the fold
+/// arrow, then the base URL from the URL column on, cut before its count ever is. The Método column is not clipped,
+/// and the text goes in a child `Ui` so the cell keeps its size.
+fn group_band(ui: &mut egui::Ui, width: f32, base_url: Option<&str>, count: usize, collapsed: bool) {
+    let cell = ui.max_rect();
+    let gap = ui.spacing().item_spacing;
+    let row = egui::Rect::from_min_size(cell.min, egui::vec2(width, cell.height()));
+    let band = row.expand2(0.5 * gap); // the same gapless rect egui_extras fills for a selected row
+    ui.painter().rect_filled(band, 0.0, theme::SURFACE);
+    ui.painter().hline(band.x_range(), band.top(), ui.visuals().widgets.noninteractive.bg_stroke);
+    let icon = if collapsed { theme::Icon::ChevronRight } else { theme::Icon::ChevronDown };
+    ui.add(icon.image(12.0, theme::TEXT_SOFT));
+
+    let text = egui::Rect::from_min_max(egui::pos2(cell.left() + METHOD_WIDTH + gap.x, cell.top()), row.max);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(text).layout(layout));
+    ui.spacing_mut().item_spacing.x = 8.0;
+    let count = egui::WidgetText::from(theme::small(count.to_string())).into_galley(
+        &ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let room = (ui.available_width() - count.size().x - ui.spacing().item_spacing.x).max(0.0);
+    let name = match base_url {
+        Some(b) => theme::mono(b).color(theme::TEXT),
+        None => theme::small(NO_BASE_URL).color(theme::TEXT_SOFT),
+    };
+    ui.allocate_ui(egui::vec2(room, cell.height()), |ui| ui.add(egui::Label::new(name).truncate()));
+    ui.label(count);
 }
 
 fn general(ui: &mut egui::Ui, t: &HttpTransaction) {
@@ -855,6 +882,83 @@ mod tests {
         let visible = vec![at("https://b.test/1", 1, 200), at("https://a.test/2", 2, 200)];
         let lines = table_lines(&visible, false, &HashSet::from([Some("https://b.test".to_string())]));
         assert_eq!(lines, visible.into_iter().map(TableLine::Transaction).collect::<Vec<_>>());
+    }
+
+    /// Paints one group header in a table `width` wide, with the app's theme and fonts, and returns its shapes.
+    fn header_shapes(width: f32, base_url: &str, count: usize) -> Vec<egui::Shape> {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width + 100.0, 200.0));
+        let frame = |ctx: &egui::Context| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(METHOD_WIDTH, theme::ROW_HEIGHT));
+                let layout = egui::Layout::left_to_right(egui::Align::Center);
+                group_band(
+                    &mut ui.new_child(egui::UiBuilder::new().max_rect(cell).layout(layout)),
+                    width,
+                    Some(base_url),
+                    count,
+                    false,
+                );
+            });
+        };
+        // The theme's fonts load on the frame after `apply`.
+        let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, frame);
+        let out = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, frame);
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// The painted text `text`, with where it lands and whether it was cut with "…".
+    fn painted(shapes: &[egui::Shape], text: &str) -> (egui::Rect, bool) {
+        shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some((t.galley.rect.translate(t.pos.to_vec2()), t.galley.elided))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{text:?} not painted"))
+    }
+
+    const LONG_BASE_URL: &str = "https://fpxihazvajjedyjtxhe.supabase.co";
+
+    #[test]
+    fn spec_0038_ca_01_group_header_is_a_surface_band_across_the_table() {
+        for width in [240.0, 720.0, 1400.0] {
+            let shapes = header_shapes(width, "https://api.exemplo.com", 2);
+            let band = shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Rect(r) if r.fill == theme::SURFACE => Some(r.rect),
+                    _ => None,
+                })
+                .expect("no surface band");
+            assert!(band.left() <= 0.0 && band.right() >= width, "{band:?} does not span {width}");
+            assert!(band.height() >= theme::ROW_HEIGHT);
+        }
+    }
+
+    #[test]
+    fn spec_0038_ca_02_long_base_url_runs_over_the_empty_columns() {
+        let shapes = header_shapes(720.0, LONG_BASE_URL, 3);
+        let (url, cut) = painted(&shapes, LONG_BASE_URL);
+        let fixed: f32 = METHOD_WIDTH + 64.0 + 140.0 + 80.0 + 80.0 + 72.0;
+        let url_column = 720.0 - fixed - 6.0 * 8.0;
+        assert!(url.width() > url_column, "the base URL fits the URL column; the case proves nothing");
+        assert!(!cut);
+        let (n, _) = painted(&shapes, "3");
+        assert!(n.left() >= url.right());
+    }
+
+    #[test]
+    fn spec_0038_ca_03_narrow_table_cuts_the_base_url_and_keeps_the_count() {
+        let shapes = header_shapes(240.0, LONG_BASE_URL, 3);
+        let (url, cut) = painted(&shapes, LONG_BASE_URL);
+        assert!(cut);
+        let (n, n_cut) = painted(&shapes, "3");
+        assert!(!n_cut);
+        assert!(n.left() >= url.right() && n.right() <= 240.0, "count at {n:?}, URL ends at {}", url.right());
     }
 
     #[test]
