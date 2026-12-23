@@ -39,18 +39,22 @@ fn bytes(v: &Value) -> Option<Vec<u8>> {
 pub fn parse_http_record(json: &Value) -> HttpRecord {
     let (request, response) = (&json["request"], &json["response"]);
     let text = |v: &Value| (!v.is_null()).then(|| v.as_str().map_or_else(|| v.to_string(), str::to_string));
+    let error = text(&request["error"]).or_else(|| text(&response["error"])).or_else(|| text(&json["error"]));
+    // In dart:io the top-level `endTime` only marks the request as sent; the transaction ends with
+    // the response, or there when the request failed before any response.
+    let end_time = int(&response["endTime"]).or_else(|| int(&json["endTime"]).filter(|_| error.is_some()));
     HttpRecord {
         id: json["id"].as_str().map_or_else(|| json["id"].to_string(), str::to_string),
         method: json["method"].as_str().unwrap_or("").to_string(),
         uri: json["uri"].as_str().unwrap_or("").to_string(),
         start_time: int(&json["startTime"]).unwrap_or(0),
-        end_time: int(&json["endTime"]),
+        end_time,
         status_code: int(&response["statusCode"]),
         request_headers: headers(&request["headers"]),
         response_headers: headers(&response["headers"]),
         request_body: bytes(&json["requestBody"]),
         response_body: bytes(&json["responseBody"]),
-        error: text(&request["error"]).or_else(|| text(&json["error"])),
+        error,
         events: json["events"].as_array().map(|a| {
             a.iter()
                 .filter_map(|e| {
@@ -142,14 +146,16 @@ impl NetworkGateway for VmNetworkGateway {
 
 #[cfg(test)]
 mod tests {
+    use super::super::domain::{HttpTransaction, TransactionStatus};
     use super::*;
 
     #[test]
     fn parses_summary_and_detail_shapes() {
         let r = parse_http_record(&json!({
-            "id": 7, "method": "GET", "uri": "http://h/p", "startTime": "100", "endTime": 250,
+            "id": 7, "method": "GET", "uri": "http://h/p", "startTime": "100", "endTime": 120,
             "request": {"headers": {"accept": ["*/*"]}},
-            "response": {"statusCode": 200, "contentLength": 3, "headers": {"content-type": "text/plain"}},
+            "response": {"startTime": 200, "endTime": 250, "statusCode": 200, "contentLength": 3,
+                "headers": {"content-type": "text/plain"}},
             "responseBody": [104, 105], "events": [{"event": "Connection established", "timestamp": 120}, {"event": "bad"}]
         }));
         assert_eq!((r.id.as_str(), r.start_time, r.end_time, r.status_code), ("7", 100, Some(250), Some(200)));
@@ -157,5 +163,33 @@ mod tests {
         assert_eq!(r.events.as_ref().map(Vec::len), Some(1));
         assert_eq!(r.response_headers.unwrap()[0].1, ["text/plain"]);
         assert!(r.request_body.is_none() && r.error.is_none());
+    }
+
+    #[test]
+    fn spec_0004_ca_05_a_sent_request_stays_pending_until_its_response_ends() {
+        let sent = json!({"id": "1", "method": "GET", "uri": "http://h/p", "startTime": 100, "endTime": 110,
+            "request": {"headers": {}}});
+        let t0 = HttpTransaction::from_record(0, &parse_http_record(&sent), None, false);
+        assert_eq!(t0.status, TransactionStatus::Pending);
+        let mut headers_in = sent.clone();
+        headers_in["response"] = json!({"startTime": 400, "statusCode": 200});
+        let t1 = HttpTransaction::from_record(0, &parse_http_record(&headers_in), Some(&t0), false);
+        assert_eq!(t1.status, TransactionStatus::Pending);
+        let mut done = headers_in.clone();
+        done["response"]["endTime"] = json!(1_300);
+        let t2 = HttpTransaction::from_record(0, &parse_http_record(&done), Some(&t1), false);
+        assert_eq!((t2.status, t2.status_code, t2.duration()), (TransactionStatus::Completed, Some(200), Some(1_200)));
+    }
+
+    #[test]
+    fn spec_0004_ca_04_request_and_response_errors_fail_the_transaction() {
+        let request_failed =
+            json!({"id": "1", "startTime": 100, "endTime": 150, "request": {"error": "Failed host lookup"}});
+        let r = parse_http_record(&request_failed);
+        assert_eq!((r.end_time, r.error.as_deref()), (Some(150), Some("Failed host lookup")));
+        let response_failed = json!({"id": "2", "startTime": 100, "endTime": 110, "request": {},
+            "response": {"startTime": 200, "endTime": 300, "statusCode": 200, "error": "Connection closed"}});
+        let r = parse_http_record(&response_failed);
+        assert_eq!((r.end_time, r.error.as_deref()), (Some(300), Some("Connection closed")));
     }
 }

@@ -66,14 +66,18 @@ async fn rig() -> (Rig, Arc<Mutex<Vec<Value>>>) {
     (rig_with(&["ext.flutter.debugPaint", POLL], profile.clone()).await, profile)
 }
 
+/// Shaped like `dart:io`: the top-level `endTime` marks the request as sent and the
+/// response carries its own end. Without a code, `end` is where the request stopped.
 fn req(id: &str, start: i64, end: Option<i64>, code: Option<i64>) -> Value {
     let mut v = json!({"id": id, "method": "GET", "uri": "http://api.test/x", "startTime": start,
-        "request": {"headers": {}}, "response": {}});
-    if let Some(e) = end {
-        v["endTime"] = json!(e);
-    }
-    if let Some(c) = code {
-        v["response"]["statusCode"] = json!(c);
+        "request": {"headers": {}}});
+    match (end, code) {
+        (Some(e), Some(c)) => {
+            v["endTime"] = json!(start);
+            v["response"] = json!({"startTime": start, "endTime": e, "statusCode": c});
+        }
+        (Some(e), None) => v["endTime"] = json!(e),
+        (None, _) => {}
     }
     v
 }
@@ -110,9 +114,9 @@ async fn spec_0004_ca_02_and_05_a_pending_transaction_is_updated_in_place_once_i
 async fn spec_0004_ca_03_selecting_loads_the_detail_with_the_json_body() {
     let (r, profile) = rig().await;
     r.vm.set_custom(|m, _| match m {
-        POLL => Some(Ok(json!({"timestamp": 1, "requests": [{"id": "1", "method": "POST", "uri": "http://a/b", "startTime": 1, "endTime": 2, "response": {"statusCode": 201}}]}))),
-        "ext.dart.io.getHttpProfileRequest" => Some(Ok(json!({"id": "1", "method": "POST", "uri": "http://a/b", "startTime": 1, "endTime": 2,
-            "request": {"headers": {"content-type": ["application/json"]}}, "response": {"statusCode": 201, "headers": {}},
+        POLL => Some(Ok(json!({"timestamp": 1, "requests": [{"id": "1", "method": "POST", "uri": "http://a/b", "startTime": 1, "endTime": 1, "response": {"startTime": 1, "endTime": 2, "statusCode": 201}}]}))),
+        "ext.dart.io.getHttpProfileRequest" => Some(Ok(json!({"id": "1", "method": "POST", "uri": "http://a/b", "startTime": 1, "endTime": 1,
+            "request": {"headers": {"content-type": ["application/json"]}}, "response": {"startTime": 1, "endTime": 2, "statusCode": 201, "headers": {}},
             "requestBody": br#"{"a":1}"#.to_vec()}))),
         _ => Some(Ok(json!({"type": "Success"}))),
     });
