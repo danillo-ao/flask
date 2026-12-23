@@ -1,6 +1,6 @@
 //! Agregado NetworkCapture e regras do inspetor de network (SPEC-0004 seção 5).
 use crate::shared_kernel::SessionId;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -170,6 +170,39 @@ impl HttpTransaction {
         let ty = ty.split(';').next().unwrap_or_default().trim();
         (!ty.is_empty()).then(|| ty.to_string())
     }
+
+    /// Glossary: Base URL (SPEC-0036). The parser lowercases the host and drops the scheme's default port.
+    pub fn base_url(&self) -> Option<String> {
+        let u = url::Url::parse(&self.uri).ok()?;
+        let host = u.host_str()?;
+        Some(match u.port() {
+            Some(port) => format!("{}://{host}:{port}", u.scheme()),
+            None => format!("{}://{host}", u.scheme()),
+        })
+    }
+}
+
+/// Transactions sharing a base URL; `base_url` is `None` for those without one (SPEC-0036).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransactionGroup {
+    pub base_url: Option<String>,
+    /// In the order given.
+    pub transactions: Vec<Arc<HttpTransaction>>,
+}
+
+/// Groups by base URL in alphabetical order, so groups keep their place as requests arrive; the group
+/// without a base URL comes last.
+pub fn group_by_base_url(transactions: &[Arc<HttpTransaction>]) -> Vec<TransactionGroup> {
+    let mut groups: BTreeMap<(bool, String), TransactionGroup> = BTreeMap::new();
+    for t in transactions {
+        let base_url = t.base_url();
+        groups
+            .entry((base_url.is_none(), base_url.clone().unwrap_or_default()))
+            .or_insert_with(|| TransactionGroup { base_url, transactions: vec![] })
+            .transactions
+            .push(t.clone());
+    }
+    groups.into_values().collect()
 }
 
 /// Glossary: Cabeçalho sensível (SPEC-0028).
@@ -550,6 +583,54 @@ mod tests {
             ..Default::default()
         };
         HttpTransaction::from_record(0, &r, None, true)
+    }
+
+    fn at(uri: &str, start: Micros) -> Arc<HttpTransaction> {
+        Arc::new(HttpTransaction { uri: uri.into(), key: format!("0/{start}"), ..tx("GET", start, None, None) })
+    }
+
+    fn bases(groups: &[TransactionGroup]) -> Vec<Option<&str>> {
+        groups.iter().map(|g| g.base_url.as_deref()).collect()
+    }
+
+    #[test]
+    fn spec_0036_ca_01_base_url_is_scheme_host_and_a_non_default_port() {
+        let base = |uri| at(uri, 0).base_url();
+        assert_eq!(base("https://api.exemplo.com/v1/pedidos?page=2").as_deref(), Some("https://api.exemplo.com"));
+        assert_eq!(base("http://10.0.2.2:8080/health").as_deref(), Some("http://10.0.2.2:8080"));
+        assert_eq!(base("https://API.exemplo.com:443/x").as_deref(), Some("https://api.exemplo.com"));
+        assert_eq!(base("https://user:pw@api.exemplo.com/x#a").as_deref(), Some("https://api.exemplo.com"));
+    }
+
+    #[test]
+    fn spec_0036_ca_02_uri_without_host_has_no_base_url() {
+        assert_eq!(at("não é url", 0).base_url(), None);
+        assert_eq!(at("data:text/plain,oi", 0).base_url(), None);
+        let groups = group_by_base_url(&[at("não é url", 0)]);
+        assert_eq!(bases(&groups), [None]);
+    }
+
+    #[test]
+    fn spec_0036_ca_03_groups_in_alphabetical_order_without_base_url_last() {
+        let list =
+            [at("https://cdn.exemplo.com/a.webp", 1), at("não é url", 2), at("https://api.exemplo.com/pedidos", 3)];
+        let groups = group_by_base_url(&list);
+        assert_eq!(bases(&groups), [Some("https://api.exemplo.com"), Some("https://cdn.exemplo.com"), None]);
+        assert_eq!(groups.iter().map(|g| g.transactions.len()).sum::<usize>(), list.len());
+    }
+
+    #[test]
+    fn spec_0036_ca_04_a_group_keeps_the_table_order() {
+        let list = [
+            at("https://api.exemplo.com/a", 1),
+            at("https://cdn.exemplo.com/x", 2),
+            at("https://api.exemplo.com/b", 3),
+            at("https://cdn.exemplo.com/y", 4),
+            at("https://api.exemplo.com/c", 5),
+        ];
+        let api = &group_by_base_url(&list)[0];
+        let starts: Vec<Micros> = api.transactions.iter().map(|t| t.start_time).collect();
+        assert_eq!(starts, [1, 3, 5]);
     }
 
     #[test]
