@@ -2,7 +2,14 @@
   <img src="apps/flask/assets/app-icon.png" alt="Ícone do Flask" width="128" height="128">
 </p>
 
-<h1 align="center">Flask</h1>
+<h1 align="center">FLASK</h1>
+
+<!-- GitHub strips color from HTML, so the colored initials use math rendering. -->
+<div align="center">
+
+${\color{#F7B83D}\textbf{F}}\text{lutter}\ {\color{#F7B83D}\textbf{L}}\text{og}\ {\color{#F7B83D}\textbf{A}}\text{nalyzer}\ \&\ {\color{#F7B83D}\textbf{S}}\text{ystem}\ {\color{#F7B83D}\textbf{K}}\text{it}$
+
+</div>
 
 <p align="center">
   <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/danillo-ao/flask?label=vers%C3%A3o&color=f5a524" alt="Versão"></a>
