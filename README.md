@@ -7,7 +7,7 @@
 <!-- GitHub strips color from HTML, so the colored initials use math rendering. -->
 <div align="center">
 
-${\color{#F7B83D}\textbf{F}}\text{lutter}\ {\color{#F7B83D}\textbf{L}}\text{og}\ {\color{#F7B83D}\textbf{A}}\text{nalyzer}\ \&\ {\color{#F7B83D}\textbf{S}}\text{ystem}\ {\color{#F7B83D}\textbf{K}}\text{it}$
+${\color{#F7B83D}\textbf{F}}\text{lutter}\ {\color{#F7B83D}\textbf{L}}\text{og}\ {\color{#F7B83D}\textbf{A}}\text{nalyzer}\ \And\ {\color{#F7B83D}\textbf{S}}\text{ystem}\ {\color{#F7B83D}\textbf{K}}\text{it}$
 
 </div>
 
