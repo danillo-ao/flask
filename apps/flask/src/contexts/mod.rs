@@ -10,4 +10,5 @@ pub mod memory;
 pub mod network;
 pub mod performance;
 pub mod session;
+pub mod settings;
 pub mod update;

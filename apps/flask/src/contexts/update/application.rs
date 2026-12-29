@@ -1,6 +1,7 @@
-//! Casos de uso da atualização (SPEC-0035 seção 6): localizar o bundle, buscar, instalar, reiniciar.
-use super::domain::{AppVersion, PublishedRelease, Update, UpdateState, bundle_of, no_write_access};
-use crate::shared_kernel::Clock;
+//! Casos de uso da atualização (SPEC-0035 seção 6, SPEC-0041): localizar o bundle, buscar, instalar,
+//! reiniciar e mudar a política.
+use super::domain::{AppVersion, PublishedRelease, Update, UpdatePolicy, UpdateState, bundle_of, no_write_access};
+use crate::shared_kernel::{Clock, Preferences};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -25,7 +26,13 @@ pub trait Installer: Send + Sync {
 pub struct UpdateView {
     pub running: AppVersion,
     pub state: UpdateState,
+    pub policy: UpdatePolicy,
+    /// Why the policy last chosen was not saved, if it was not.
+    pub policy_unsaved: Option<String>,
 }
+
+const SECTION: &str = "update";
+const KEY: &str = "policy";
 
 pub struct UpdateService {
     feed: Arc<dyn ReleaseFeed>,
@@ -33,6 +40,9 @@ pub struct UpdateService {
     clock: Arc<dyn Clock>,
     bundle: Option<PathBuf>,
     update: Mutex<Update>,
+    /// Where the policy is kept between launches; `None` keeps it for this run only.
+    prefs: Option<Preferences>,
+    policy_unsaved: Mutex<Option<String>>,
 }
 
 impl UpdateService {
@@ -44,13 +54,23 @@ impl UpdateService {
         clock: Arc<dyn Clock>,
         running: AppVersion,
         exe: &Path,
+        prefs: Option<Preferences>,
     ) -> Arc<Self> {
         let located = bundle_of(exe).map_err(str::to_string).and_then(|bundle| {
             let dir = bundle.parent().unwrap_or(Path::new("/"));
             if installer.can_write(dir) { Ok(bundle) } else { Err(no_write_access(dir)) }
         });
-        let update = Update::new(running, located.as_ref().err().cloned());
-        Arc::new(Self { feed, installer, clock, bundle: located.ok(), update: Mutex::new(update) })
+        let saved = prefs.as_ref().and_then(|p| p.get(SECTION, KEY));
+        let update = Update::new(running, located.as_ref().err().cloned(), UpdatePolicy::parse(saved.as_deref()));
+        Arc::new(Self {
+            feed,
+            installer,
+            clock,
+            bundle: located.ok(),
+            update: Mutex::new(update),
+            prefs,
+            policy_unsaved: Mutex::default(),
+        })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Update> {
@@ -58,16 +78,29 @@ impl UpdateService {
     }
 
     pub fn view(&self) -> UpdateView {
+        let policy_unsaved = self.policy_unsaved.lock().expect("update policy poisoned").clone();
         let u = self.lock();
-        UpdateView { running: u.running(), state: u.state().clone() }
+        UpdateView { running: u.running(), state: u.state().clone(), policy: u.policy, policy_unsaved }
     }
 
-    /// The check on open (CA-05): the same as the button, without the user.
+    /// Applies at once and starts, cancels or undoes nothing (SPEC-0041 section 5). A failed write
+    /// only means the choice is not kept for the next launch.
+    pub fn set_policy(&self, policy: UpdatePolicy) {
+        self.lock().policy = policy;
+        let unsaved = self.prefs.as_ref().and_then(|p| p.set(SECTION, KEY, policy.as_str()).err());
+        *self.policy_unsaved.lock().expect("update policy poisoned") = unsaved;
+    }
+
+    /// The check on open (SPEC-0035 CA-05): the same as the button, without the user, unless the
+    /// policy leaves checking to them (SPEC-0041 CA-04).
     pub fn start(self: &Arc<Self>) {
-        self.check();
+        let policy = self.lock().policy;
+        if policy != UpdatePolicy::Manual {
+            self.check();
+        }
     }
 
-    /// "Buscar atualizações": checks and, when a newer version is out, installs it in the background.
+    /// "Buscar atualizações": checks and, when a newer version is out, installs or offers it by the policy.
     pub fn check(self: &Arc<Self>) {
         if !self.lock().begin_check() {
             return; // CA-08
@@ -77,14 +110,26 @@ impl UpdateService {
     }
 
     async fn run(&self) {
-        let Some(bundle) = self.bundle.as_deref() else { return }; // only `Unavailable` has none
         let release = match self.feed.latest().await {
             Ok(r) => r,
             Err(reason) => return self.fail(reason),
         };
-        if !self.lock().release_found(release.version, self.clock.now_ms()) {
-            return;
+        let now = self.clock.now_ms();
+        let wanted = self.lock().release_found(release, now);
+        if let Some(release) = wanted {
+            self.install_now(release).await;
         }
+    }
+
+    /// "Instalar X.Y.Z": installs the release already found, without asking the feed again.
+    pub fn install(self: &Arc<Self>) {
+        let Some(release) = self.lock().begin_install() else { return };
+        let this = self.clone();
+        tokio::spawn(async move { this.install_now(release).await });
+    }
+
+    async fn install_now(&self, release: PublishedRelease) {
+        let Some(bundle) = self.bundle.as_deref() else { return }; // only `Unavailable` has none
         match self.installer.install(bundle, &release).await {
             Ok(()) => self.lock().installed(),
             Err(reason) => self.fail(reason),

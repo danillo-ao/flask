@@ -11,6 +11,7 @@ pub const CHECK: &str = "Buscar atualizações";
 pub const RESTART: &str = "Reiniciar agora";
 /// Spoken with the "Sobre" item when its amber dot shows.
 pub const NAV_HINT: &str = "versão nova instalada";
+pub const NAV_HINT_AVAILABLE: &str = "versão nova disponível";
 
 /// Name and running version of the identity block (CA-14).
 pub fn identity(running: AppVersion) -> (&'static str, String) {
@@ -29,6 +30,7 @@ pub fn status_line(state: &UpdateState) -> String {
         UpdateState::UpToDate { checked_at } => {
             format!("Você está na versão mais recente. Verificado às {}.", local_hhmm(*checked_at))
         }
+        UpdateState::Available { release } => format!("Versão {} disponível.", release.version),
         UpdateState::Installing { version } => format!("Instalando a versão {version}…"),
         UpdateState::ReadyToRestart { version } => format!("Versão {version} instalada. Reinicie o Flask para usar."),
         UpdateState::Failed { reason, .. } => format!("Não foi possível atualizar: {reason}."),
@@ -39,6 +41,7 @@ pub fn status_line(state: &UpdateState) -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Button {
     Check { enabled: bool },
+    Install(AppVersion),
     Restart,
 }
 
@@ -46,6 +49,7 @@ pub fn button(state: &UpdateState) -> Option<Button> {
     match state {
         UpdateState::Unavailable(_) => None,
         UpdateState::Checking | UpdateState::Installing { .. } => Some(Button::Check { enabled: false }),
+        UpdateState::Available { release } => Some(Button::Install(release.version)),
         UpdateState::ReadyToRestart { .. } => Some(Button::Restart),
         UpdateState::Idle | UpdateState::UpToDate { .. } | UpdateState::Failed { .. } => {
             Some(Button::Check { enabled: true })
@@ -53,7 +57,16 @@ pub fn button(state: &UpdateState) -> Option<Button> {
     }
 }
 
-/// The amber dot on the "Sobre" item: an update installed by the check on open is seen without the tab.
+/// The amber dot on the "Sobre" item and what it says: an update installed or found by the check on
+/// open is seen without the tab.
+pub fn nav_badge(state: &UpdateState) -> Option<&'static str> {
+    match state {
+        UpdateState::ReadyToRestart { .. } => Some(NAV_HINT),
+        UpdateState::Available { .. } => Some(NAV_HINT_AVAILABLE),
+        _ => None,
+    }
+}
+
 pub fn needs_restart(state: &UpdateState) -> bool {
     matches!(state, UpdateState::ReadyToRestart { .. })
 }
@@ -65,35 +78,24 @@ pub fn restart_warning(state: &UpdateState, sessions_connected: bool) -> Option<
 #[derive(Debug, PartialEq, Eq)]
 pub enum AboutAction {
     Check,
+    Install,
     Restart,
 }
 
-/// Widest the tab gets: a reading measure, centred in the workspace however wide the window is.
-const COLUMN: f32 = 680.0;
+pub fn install_label(version: AppVersion) -> String {
+    format!("Instalar {version}")
+}
 
 /// Draws the tab; returns the button pressed, if any.
 pub fn show(ui: &mut egui::Ui, view: &UpdateView, sessions_connected: bool) -> Option<AboutAction> {
     let mut action = None;
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 32, bottom: 24 }).show(ui, |ui| {
-            let width = ui.available_width().min(COLUMN);
-            let gap = ui.spacing().item_spacing.x;
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.add_space((ui.available_width() - width) / 2.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    ui.set_width(width);
-                    // One panel cut by a seam (ADR-0012): who the app is, then whether it is current.
-                    theme::panel().inner_margin(egui::Margin::ZERO).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        identity_block(ui, view.running);
-                        let seam = ui.cursor().top();
-                        ui.painter().hline(ui.max_rect().x_range(), seam, egui::Stroke::new(1.0_f32, theme::BORDER));
-                        action = updates_block(ui, &view.state, sessions_connected);
-                    });
-                });
-            });
+    theme::reading_column(ui, |ui| {
+        // One panel cut by a seam (ADR-0012): who the app is, then whether it is current.
+        theme::panel().inner_margin(egui::Margin::ZERO).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            identity_block(ui, view.running);
+            theme::seam(ui);
+            action = updates_block(ui, &view.state, sessions_connected);
         });
     });
     action
@@ -136,6 +138,7 @@ fn tone(state: &UpdateState) -> (Option<(theme::Icon, egui::Color32)>, egui::Col
     match state {
         UpdateState::Checking | UpdateState::Installing { .. } => (None, theme::TEXT_SOFT),
         UpdateState::UpToDate { .. } => (Some((theme::Icon::Check, theme::GREEN)), theme::TEXT),
+        UpdateState::Available { .. } => (Some((theme::Icon::Info, theme::ACCENT)), theme::HEADING),
         UpdateState::ReadyToRestart { .. } => (Some((theme::Icon::Check, theme::GREEN)), theme::HEADING),
         UpdateState::Failed { .. } => (Some((theme::Icon::Alert, theme::RED)), theme::RED),
         UpdateState::Unavailable(_) | UpdateState::Idle => (Some((theme::Icon::Info, theme::MUTED)), theme::TEXT_SOFT),
@@ -192,6 +195,10 @@ fn action_button(ui: &mut egui::Ui, button: Button) -> Option<AboutAction> {
         Button::Restart => {
             ui.add(theme::primary_button(RESTART, theme::Icon::Check)).clicked().then_some(AboutAction::Restart)
         }
+        Button::Install(version) => ui
+            .add(theme::primary_button(&install_label(version), theme::Icon::Package))
+            .clicked()
+            .then_some(AboutAction::Install),
         Button::Check { enabled } => ui
             .add_enabled(enabled, egui::Button::new(egui::RichText::new(CHECK).size(12.0)))
             .clicked()
@@ -237,6 +244,20 @@ mod tests {
     fn spec_0039_ca_09_the_collapsed_about_item_tells_of_a_ready_update() {
         assert_eq!(theme::nav_hint("Sobre", Some(NAV_HINT)), "Sobre, versão nova instalada");
         assert_eq!(theme::nav_hint("Sobre", None), "Sobre");
+    }
+
+    #[test]
+    fn spec_0041_ca_12_an_available_version_is_offered_in_the_tab_and_on_the_nav_item() {
+        let release = super::super::domain::PublishedRelease { version: V, dmg_url: "".into(), sha256: "".into() };
+        let available = UpdateState::Available { release };
+        assert_eq!(status_line(&available), "Versão 0.2.0 disponível.");
+        assert_eq!(button(&available), Some(Button::Install(V)));
+        assert_eq!(install_label(V), "Instalar 0.2.0");
+        assert_eq!(theme::nav_hint("Sobre", nav_badge(&available)), "Sobre, versão nova disponível");
+        let ready = UpdateState::ReadyToRestart { version: V };
+        assert_eq!(theme::nav_hint("Sobre", nav_badge(&ready)), "Sobre, versão nova instalada");
+        assert_eq!(nav_badge(&UpdateState::Idle), None);
+        assert_eq!(restart_warning(&available, true), None);
     }
 
     #[test]

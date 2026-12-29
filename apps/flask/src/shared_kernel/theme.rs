@@ -168,6 +168,33 @@ pub fn panel() -> Frame {
         .inner_margin(Margin::same(16))
 }
 
+/// Widest a page of text and controls gets, however wide the window is.
+const READING_COLUMN: f32 = 680.0;
+
+/// A scrolling page in one centred column of reading width ("Sobre", "Configurações").
+pub fn reading_column(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        Frame::new().inner_margin(Margin { left: 24, right: 24, top: 32, bottom: 24 }).show(ui, |ui| {
+            let width = ui.available_width().min(READING_COLUMN);
+            let gap = ui.spacing().item_spacing.x;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space((ui.available_width() - width) / 2.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    ui.set_width(width);
+                    add(ui);
+                });
+            });
+        });
+    });
+}
+
+/// Hairline across a panel, between two of its blocks.
+pub fn seam(ui: &egui::Ui) {
+    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, BORDER));
+}
+
 /// One panel cut into cells by hairline seams, never cards side by side; `weights` sets each
 /// cell's share of the width. With `fill`, the cells take the height left in the parent.
 pub fn seamed(ui: &mut egui::Ui, weights: &[f32], fill: bool, mut cell: impl FnMut(&mut egui::Ui, usize)) {
@@ -505,6 +532,8 @@ pub enum Icon {
     PanelLeftClose,
     /// Chevrons up and down: a control that opens a list to choose from (SPEC-0040).
     UnfoldMore,
+    /// Gear (Hugeicons "settings-01"): the "Configurações" tab (SPEC-0041).
+    Settings,
 }
 
 impl Icon {
@@ -539,6 +568,7 @@ impl Icon {
             Self::PanelLeftOpen => egui::include_image!("../../assets/icons/panel-left-open.svg"),
             Self::PanelLeftClose => egui::include_image!("../../assets/icons/panel-left-close.svg"),
             Self::UnfoldMore => egui::include_image!("../../assets/icons/unfold-more.svg"),
+            Self::Settings => egui::include_image!("../../assets/icons/settings-01.svg"),
         }
     }
 
@@ -656,6 +686,32 @@ pub fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool, badge: Opt
         None => r,
     };
     r.clicked()
+}
+
+/// One option of an exclusive set, the current one with an amber dot; the description under it is
+/// part of the target but not a second stop for Tab. Returns true when pressed.
+pub fn radio(ui: &mut egui::Ui, on: bool, label: &str, description: Option<&str>) -> bool {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.spacing_mut().icon_spacing = 8.0;
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.bg_stroke.color = CONTROL_STROKE; // the ring alone identifies the control
+        for state in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+            state.fg_stroke.color = ACCENT; // the dot; the label has its own ink
+        }
+        let text = RichText::new(label).size(13.0).color(if on { HEADING } else { TEXT });
+        let mut pressed = ui.radio(on, text).clicked();
+        if let Some(d) = description {
+            ui.horizontal_top(|ui| {
+                ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
+                let text = RichText::new(d).size(12.0).line_height(Some(18.0)).color(MUTED);
+                let line = egui::Label::new(text).wrap().selectable(false).sense(egui::Sense::CLICK);
+                pressed |= ui.add(line).clicked();
+            });
+        }
+        pressed
+    })
+    .inner
 }
 
 /// Settings row: label on the left, an on/off switch on the right. Clicking anywhere on the row toggles.

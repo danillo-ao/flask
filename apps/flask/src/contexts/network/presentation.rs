@@ -220,6 +220,8 @@ pub struct NetworkPanel {
     placement: DetailPlacement,
     /// Where the placement is kept between launches; `None` keeps it for this run only.
     prefs: Option<Preferences>,
+    /// Why the last placement chosen was not saved, if it was not (SPEC-0041).
+    unsaved: Option<String>,
 }
 
 impl NetworkPanel {
@@ -230,11 +232,19 @@ impl NetworkPanel {
 
     /// Moves the details at once; the selection, the open tab and revealed headers stay as they are.
     /// A failed write only means the choice is not kept for the next launch (SPEC-0034 CA-07).
-    fn set_placement(&mut self, placement: DetailPlacement) {
+    pub fn set_placement(&mut self, placement: DetailPlacement) {
         self.placement = placement;
-        if let Some(prefs) = &self.prefs {
-            let _ = prefs.set(DetailPlacement::SECTION, DetailPlacement::KEY, placement.as_str());
-        }
+        let set = |p: &Preferences| p.set(DetailPlacement::SECTION, DetailPlacement::KEY, placement.as_str()).err();
+        self.unsaved = self.prefs.as_ref().and_then(set);
+    }
+
+    pub fn placement(&self) -> DetailPlacement {
+        self.placement
+    }
+
+    /// Why the last placement chosen was not saved, if it was not.
+    pub fn unsaved(&self) -> Option<&str> {
+        self.unsaved.as_deref()
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, svc: &Arc<NetworkService>, id: Option<&SessionId>) {

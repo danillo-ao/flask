@@ -2,12 +2,14 @@
 //! trocadas por scripts num diretório temporário.
 use async_trait::async_trait;
 use flask::contexts::update::application::{Installer, ReleaseFeed, UpdateService};
-use flask::contexts::update::domain::{AppVersion, NOT_IN_APP, PublishedRelease, TRANSLOCATED, UpdateState};
+use flask::contexts::update::domain::{
+    AppVersion, NOT_IN_APP, PublishedRelease, TRANSLOCATED, UpdatePolicy, UpdateState,
+};
 use flask::contexts::update::infrastructure::{
     BundleInstaller, GithubReleaseFeed, NO_CONNECTION, SHA_MISMATCH, SIGNATURE_MISMATCH, swap_bundle,
 };
 use flask::contexts::update::presentation::{self as about, Button};
-use flask::shared_kernel::SystemClock;
+use flask::shared_kernel::{Preferences, SystemClock};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -46,6 +48,7 @@ struct FakeInstaller {
     writable: bool,
     installs: Mutex<Vec<(PathBuf, PublishedRelease)>>,
     gate: Option<Arc<Notify>>,
+    answer: Mutex<Result<(), String>>,
 }
 
 #[async_trait]
@@ -58,7 +61,7 @@ impl Installer for FakeInstaller {
         if let Some(g) = &self.gate {
             g.notified().await;
         }
-        Ok(())
+        self.answer.lock().unwrap().clone()
     }
     fn restart(&self, _bundle: &Path) -> Result<(), String> {
         Ok(())
@@ -84,10 +87,26 @@ impl Rig {
 }
 
 fn rig(exe: &str, writable: bool, answer: Result<PublishedRelease, String>, gates: (bool, bool)) -> Rig {
+    rig_with(exe, writable, answer, gates, None)
+}
+
+fn rig_with(
+    exe: &str,
+    writable: bool,
+    answer: Result<PublishedRelease, String>,
+    gates: (bool, bool),
+    prefs: Option<Preferences>,
+) -> Rig {
     let gate = |on: bool| on.then(|| Arc::new(Notify::new()));
     let feed = Arc::new(FakeFeed { calls: AtomicUsize::new(0), answer, gate: gate(gates.0) });
-    let installer = Arc::new(FakeInstaller { writable, installs: Mutex::default(), gate: gate(gates.1) });
-    let svc = UpdateService::new(feed.clone(), installer.clone(), Arc::new(SystemClock), RUNNING, Path::new(exe));
+    let installer = Arc::new(FakeInstaller {
+        writable,
+        installs: Mutex::default(),
+        gate: gate(gates.1),
+        answer: Mutex::new(Ok(())),
+    });
+    let svc =
+        UpdateService::new(feed.clone(), installer.clone(), Arc::new(SystemClock), RUNNING, Path::new(exe), prefs);
     Rig { svc, feed, installer }
 }
 
@@ -189,6 +208,146 @@ async fn spec_0035_ca_08_no_new_call_while_checking_installing_or_ready() {
     r.svc.check();
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!((r.feed_calls(), r.installs()), (1, 1));
+}
+
+/// `preferences.json` in its own folder, holding `content` when given.
+fn prefs_file(name: &str, content: Option<&str>) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("flask-policy-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("preferences.json");
+    if let Some(c) = content {
+        std::fs::write(&path, c).unwrap();
+    }
+    path
+}
+
+/// A Flask that opens with `policy` saved and version 0.2.0 published.
+fn rig_policy(policy: &str, gates: (bool, bool)) -> Rig {
+    let path = prefs_file(&format!("{policy}-{gates:?}"), Some(&format!(r#"{{"update": {{"policy": "{policy}"}}}}"#)));
+    rig_with(EXE, true, Ok(release(0, 2, 0)), gates, Some(Preferences::new(path)))
+}
+
+fn available() -> UpdateState {
+    UpdateState::Available { release: release(0, 2, 0) }
+}
+
+const NEW: AppVersion = AppVersion { major: 0, minor: 2, patch: 0 };
+
+#[tokio::test]
+async fn spec_0041_ca_01_the_saved_policy_is_read_and_anything_else_is_automatic() {
+    let cases = [
+        (None, UpdatePolicy::Automatic),
+        (Some("{not json"), UpdatePolicy::Automatic),
+        (Some(r#"{"update": {"policy": "weekly"}}"#), UpdatePolicy::Automatic),
+        (Some(r#"{"update": {"policy": "notify"}}"#), UpdatePolicy::Notify),
+        (Some(r#"{"update": {"policy": "manual"}}"#), UpdatePolicy::Manual),
+    ];
+    for (content, policy) in cases {
+        let prefs = Preferences::new(prefs_file("ca01", content));
+        let r = rig_with(EXE, true, Ok(release(0, 2, 0)), (false, false), Some(prefs));
+        assert_eq!(r.svc.view().policy, policy, "{content:?}");
+    }
+}
+
+#[tokio::test]
+async fn spec_0041_ca_02_automatic_checks_once_on_open_and_installs() {
+    let r = rig_policy("automatic", (false, false));
+    r.svc.start();
+    settle("ready", || r.state() == UpdateState::ReadyToRestart { version: NEW }).await;
+    assert_eq!((r.feed_calls(), r.installs()), (1, 1));
+}
+
+#[tokio::test]
+async fn spec_0041_ca_03_notify_checks_once_on_open_and_waits() {
+    let r = rig_policy("notify", (false, false));
+    r.svc.start();
+    settle("available", || r.state() == available()).await;
+    assert_eq!((r.feed_calls(), r.installs()), (1, 0));
+}
+
+#[tokio::test]
+async fn spec_0041_ca_04_manual_checks_only_when_asked_and_waits() {
+    let r = rig_policy("manual", (false, false));
+    r.svc.start();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!((r.state(), r.feed_calls()), (UpdateState::Idle, 0));
+    r.svc.check();
+    settle("available", || r.state() == available()).await;
+    assert_eq!((r.feed_calls(), r.installs()), (1, 0));
+}
+
+#[tokio::test]
+async fn spec_0041_ca_05_installing_uses_the_release_found_without_asking_again() {
+    let r = rig_policy("notify", (false, false));
+    r.svc.start();
+    settle("available", || r.state() == available()).await;
+    r.svc.install();
+    settle("ready", || r.state() == UpdateState::ReadyToRestart { version: NEW }).await;
+    let installs = r.installer.installs.lock().unwrap().clone();
+    assert_eq!(installs, [(PathBuf::from("/Applications/Flask.app"), release(0, 2, 0))]);
+    assert_eq!(r.feed_calls(), 1);
+
+    let r = rig_policy("manual", (false, false));
+    *r.installer.answer.lock().unwrap() = Err(SHA_MISMATCH.into());
+    r.svc.check();
+    settle("available", || r.state() == available()).await;
+    r.svc.install();
+    settle("failed", || matches!(r.state(), UpdateState::Failed { reason, .. } if reason == SHA_MISMATCH)).await;
+    r.svc.install(); // nothing is waiting any more
+    assert_eq!(r.installs(), 1);
+}
+
+#[tokio::test]
+async fn spec_0041_ca_06_an_available_version_waits_whatever_is_asked_or_chosen() {
+    let r = rig_policy("notify", (false, false));
+    r.svc.start();
+    settle("available", || r.state() == available()).await;
+    r.svc.check();
+    r.svc.set_policy(UpdatePolicy::Automatic);
+    r.svc.check();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!((r.state(), r.feed_calls(), r.installs()), (available(), 1, 0));
+}
+
+#[tokio::test]
+async fn spec_0041_ca_07_the_policy_in_force_when_the_answer_arrives_decides() {
+    let r = rig_policy("automatic", (true, false));
+    r.svc.start();
+    settle("checking", || r.feed_calls() == 1).await;
+    r.svc.set_policy(UpdatePolicy::Notify);
+    r.feed.gate.as_ref().unwrap().notify_one();
+    settle("available", || r.state() == available()).await;
+    assert_eq!(r.installs(), 0);
+}
+
+#[tokio::test]
+async fn spec_0041_ca_08_saving_the_policy_keeps_the_other_fields() {
+    let before = r#"{"sidebar": {"mode": "collapsed"}, "network": {"detail_placement": "right"}, "x": {"y": 1}}"#;
+    let path = prefs_file("ca08", Some(before));
+    let prefs = Some(Preferences::new(path.clone()));
+    let r = rig_with(EXE, true, Ok(release(0, 2, 0)), (false, false), prefs);
+    r.svc.set_policy(UpdatePolicy::Notify);
+    let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let mut expected: serde_json::Value = serde_json::from_str(before).unwrap();
+    expected["update"]["policy"] = "notify".into();
+    assert_eq!(doc, expected);
+}
+
+#[tokio::test]
+async fn spec_0041_ca_09_a_policy_that_was_not_saved_still_applies_and_says_why() {
+    let path = prefs_file("ca09", None);
+    let dir = path.parent().unwrap().to_path_buf();
+    std::fs::remove_dir(&dir).unwrap();
+    std::fs::write(&dir, "").unwrap(); // a file where the folder should be: no write can work
+    let r = rig_with(EXE, true, Ok(release(0, 2, 0)), (false, false), Some(Preferences::new(path)));
+    r.svc.set_policy(UpdatePolicy::Manual);
+    let view = r.svc.view();
+    assert_eq!(view.policy, UpdatePolicy::Manual);
+    assert!(view.policy_unsaved.is_some());
+    std::fs::remove_file(&dir).unwrap();
+    r.svc.set_policy(UpdatePolicy::Manual);
+    assert_eq!(r.svc.view().policy_unsaved, None);
 }
 
 /// A bundle, a temporary root and the macOS tools as scripts that log what they are asked.
