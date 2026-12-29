@@ -30,8 +30,8 @@ Baixe a versão mais recente na [página de Releases](../../releases/latest).
 
 | Arquivo | O que é | Versão mais recente |
 | --- | --- | --- |
-| `Flask-<versão>.dmg` | O app Flask para macOS 12 ou mais novo, em Apple Silicon | [Flask-0.1.6.dmg](../../releases/download/v0.1.6/Flask-0.1.6.dmg) |
-| `flask-bridge-<versão>.vsix` | A extensão **Flask Bridge** para VS Code 1.90 ou mais novo | [flask-bridge-0.1.1.vsix](../../releases/download/v0.1.2/flask-bridge-0.1.1.vsix) |
+| `Flask-<versão>.dmg` | O app Flask para macOS 12 ou mais novo, em Apple Silicon | [Flask-0.1.7.dmg](../../releases/download/v0.1.7/Flask-0.1.7.dmg) |
+| `flask-bridge-<versão>.vsix` | A extensão **Flask Bridge** para VS Code 1.90 ou mais novo | [flask-bridge-0.1.1.vsix](../../releases/download/v0.1.7/flask-bridge-0.1.1.vsix) |
 
 Você precisa dos dois. A versão da extensão é independente da versão do app: se o número do `.vsix` não mudou, não é preciso reinstalar a extensão.
 
