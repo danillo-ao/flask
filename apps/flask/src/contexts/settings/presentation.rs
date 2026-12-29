@@ -1,4 +1,4 @@
-//! Aba "Configurações" (SPEC-0041 seção 8): as escolhas que valem para o Flask inteiro.
+//! Aba "Configurações" (SPEC-0041 e SPEC-0042, seção 8): as escolhas que valem para o Flask inteiro.
 use crate::contexts::network::public::DetailPlacement;
 use crate::contexts::session::public::SidebarMode;
 use crate::contexts::update::public::UpdatePolicy;
@@ -13,7 +13,7 @@ const POLICIES: [(UpdatePolicy, &str, &str); 3] = [
 const SIDEBAR_MODES: [(SidebarMode, &str); 2] =
     [(SidebarMode::Expanded, "Expandido"), (SidebarMode::Collapsed, "Recolhido")];
 const PLACEMENTS: [(DetailPlacement, &str); 2] =
-    [(DetailPlacement::Bottom, "Embaixo da tabela"), (DetailPlacement::Right, "À direita da tabela")];
+    [(DetailPlacement::Bottom, "Embaixo"), (DetailPlacement::Right, "À direita")];
 
 /// A setting's value in force and why its last choice was not saved, if it was not.
 pub struct Current<T> {
@@ -45,81 +45,90 @@ pub fn unsaved_line(reason: &str) -> String {
 pub fn show(ui: &mut egui::Ui, view: &SettingsView) -> Option<SettingsAction> {
     let mut action = None;
     theme::reading_column(ui, |ui| {
-        theme::panel().inner_margin(egui::Margin::ZERO).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            section(ui, "Atualizações", |ui| {
-                setting(ui, "Quando houver uma versão nova", view.policy.unsaved.as_deref(), |ui| {
-                    ui.spacing_mut().item_spacing.y = 10.0;
-                    for (policy, label, description) in POLICIES {
-                        if theme::radio(ui, view.policy.value == policy, label, Some(description)) {
-                            action = Some(SettingsAction::Policy(policy));
-                        }
-                    }
-                });
-                if let Some(line) = &view.update_unavailable {
-                    note(ui, theme::Icon::Info, theme::MUTED, theme::TEXT_SOFT, line);
+        ui.spacing_mut().item_spacing.y = 8.0;
+        section(ui, "Interface", |ui| {
+            let description = "Recolhido mostra só os ícones.";
+            if let Some(mode) = row(ui, "Menu lateral", description, &SIDEBAR_MODES, &view.sidebar) {
+                action = Some(SettingsAction::Sidebar(mode));
+            }
+        });
+        ui.add_space(16.0);
+        section(ui, "Requisições", |ui| {
+            let description = "Onde o painel de detalhes aparece na tela de Requisições.";
+            if let Some(placement) = row(ui, "Detalhes da requisição", description, &PLACEMENTS, &view.placement) {
+                action = Some(SettingsAction::Placement(placement));
+            }
+        });
+        ui.add_space(16.0);
+        section(ui, "Atualizações", |ui| {
+            ui.spacing_mut().item_spacing.y = 16.0;
+            for (policy, label, description) in POLICIES {
+                if theme::radio(ui, view.policy.value == policy, label, description) {
+                    action = Some(SettingsAction::Policy(policy));
                 }
-            });
-            theme::seam(ui);
-            section(ui, "Interface", |ui| {
-                setting(ui, "Menu lateral", view.sidebar.unsaved.as_deref(), |ui| {
-                    if let Some(mode) = pair(ui, SIDEBAR_MODES, view.sidebar.value) {
-                        action = Some(SettingsAction::Sidebar(mode));
-                    }
-                });
-                ui.add_space(8.0);
-                setting(ui, "Detalhes da requisição", view.placement.unsaved.as_deref(), |ui| {
-                    if let Some(placement) = pair(ui, PLACEMENTS, view.placement.value) {
-                        action = Some(SettingsAction::Placement(placement));
-                    }
-                });
-            });
+            }
+            unsaved_note(ui, view.policy.unsaved.as_deref());
+            if let Some(line) = &view.update_unavailable {
+                // A line edge to edge: under the options alone, the note reads as a fourth one.
+                let edges = ui.max_rect().x_range().expand(16.0);
+                ui.painter().hline(edges, ui.cursor().top(), egui::Stroke::new(1.0_f32, theme::BORDER));
+                ui.add_space(16.0);
+                note(ui, theme::Icon::Info, theme::MUTED, theme::TEXT_SOFT, line);
+            }
         });
     });
     action
 }
 
+/// A title over the panel with its settings.
 fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 20)).show(ui, |ui| {
+    ui.label(theme::title(title));
+    theme::panel().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 12.0;
-        ui.label(egui::RichText::new(title).size(15.0).strong().color(theme::HEADING));
+        ui.spacing_mut().item_spacing.y = 10.0;
         add(ui);
     });
 }
 
-/// A setting's name over its options, and under them why the choice was not saved.
-fn setting(ui: &mut egui::Ui, name: &str, unsaved: Option<&str>, options: impl FnOnce(&mut egui::Ui)) {
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 8.0;
-        ui.label(egui::RichText::new(name).size(13.0).color(theme::TEXT_SOFT));
-        ui.vertical(options);
-        if let Some(reason) = unsaved {
-            note(ui, theme::Icon::Alert, theme::RED, theme::RED, &unsaved_line(reason));
-        }
-    });
+/// A setting's name and description, its options against the right edge, and under them why the
+/// choice was not saved. Returns the option pressed.
+fn row<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    name: &str,
+    description: &str,
+    options: &[(T, &str)],
+    current: &Current<T>,
+) -> Option<T> {
+    let pressed = ui
+        .horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 24.0;
+            let text_width = ui.available_width() - theme::segmented_width(ui, options) - 24.0;
+            ui.vertical(|ui| {
+                ui.set_width(text_width);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(egui::RichText::new(name).size(13.0).color(theme::TEXT));
+                let text = egui::RichText::new(description).size(12.0).line_height(Some(18.0)).color(theme::MUTED);
+                ui.add(egui::Label::new(text).wrap());
+            });
+            theme::segmented(ui, options, current.value)
+        })
+        .inner;
+    unsaved_note(ui, current.unsaved.as_deref());
+    pressed
 }
 
-/// Two short options side by side; returns the one pressed.
-fn pair<T: Copy + PartialEq>(ui: &mut egui::Ui, options: [(T, &str); 2], current: T) -> Option<T> {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 24.0;
-        let mut pressed = None;
-        for (value, label) in options {
-            if theme::radio(ui, value == current, label, None) {
-                pressed = Some(value);
-            }
-        }
-        pressed
-    })
-    .inner
+fn unsaved_note(ui: &mut egui::Ui, unsaved: Option<&str>) {
+    if let Some(reason) = unsaved {
+        note(ui, theme::Icon::Alert, theme::RED, theme::RED, &unsaved_line(reason));
+    }
 }
 
 fn note(ui: &mut egui::Ui, icon: theme::Icon, tint: egui::Color32, ink: egui::Color32, text: &str) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let slot = ui.allocate_exact_size(egui::vec2(14.0, 18.0), egui::Sense::hover()).0;
-        icon.image(14.0, tint).paint_at(ui, egui::Rect::from_center_size(slot.center(), egui::vec2(14.0, 14.0)));
+        icon.image(14.0, tint)
+            .paint_at(ui, egui::Rect::from_center_size(slot.center() - egui::vec2(0.0, 1.0), egui::vec2(14.0, 14.0)));
         let line = egui::RichText::new(text).size(12.0).line_height(Some(18.0)).color(ink);
         ui.add(egui::Label::new(line).wrap());
     });
@@ -139,13 +148,14 @@ mod tests {
         Preferences::new(dir.join("preferences.json"))
     }
 
-    /// The tab in a headless 960x600 window, read as a screen reader reads it.
+    /// The tab in a headless area of the smallest window (960x600) beside the expanded sidebar, read as a screen reader reads it.
     struct Screen {
         ctx: egui::Context,
         time: f64,
         /// Name, whether it is marked, and place of every option, in reading order.
         options: Vec<(String, bool, egui::Rect)>,
-        texts: Vec<String>,
+        /// Every text on screen and its place.
+        texts: Vec<(String, egui::Rect)>,
     }
 
     impl Screen {
@@ -158,7 +168,7 @@ mod tests {
 
         fn frame(&mut self, view: &SettingsView, events: Vec<egui::Event>) -> Option<SettingsAction> {
             self.time += 0.2;
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 600.0));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0 - theme::SIDEBAR_WIDTH, 600.0));
             let input =
                 egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
             let mut action = None;
@@ -184,7 +194,7 @@ mod tests {
                 .shapes
                 .iter()
                 .filter_map(|c| match &c.shape {
-                    egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.visual_bounding_rect())),
                     _ => None,
                 })
                 .collect();
@@ -200,7 +210,7 @@ mod tests {
 
         fn click(&mut self, view: &SettingsView, name: &str) -> Option<SettingsAction> {
             self.marked(view);
-            let at = self.options.iter().find(|(n, ..)| n == name).expect(name).2.center();
+            let at = self.option(name).center();
             let button = |pressed| egui::Event::PointerButton {
                 pos: at,
                 button: egui::PointerButton::Primary,
@@ -210,6 +220,14 @@ mod tests {
             self.frame(view, vec![egui::Event::PointerMoved(at)]);
             self.frame(view, vec![button(true)]);
             self.frame(view, vec![button(false)])
+        }
+
+        fn text(&self, text: &str) -> egui::Rect {
+            self.texts.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text}: {:?}", self.texts)).1
+        }
+
+        fn option(&self, name: &str) -> egui::Rect {
+            self.options.iter().find(|(n, ..)| n == name).expect(name).2
         }
 
         fn key(&mut self, view: &SettingsView, key: egui::Key) -> Option<SettingsAction> {
@@ -260,15 +278,15 @@ mod tests {
     }
 
     #[test]
-    fn spec_0041_ca_11_the_detail_placement_is_one_value_in_the_tab_and_in_requests() {
+    fn spec_0042_ca_03_the_detail_placement_is_one_value_in_the_tab_and_in_requests() {
         let (sidebar, mut network) = (Sidebar::new(None), NetworkPanel::new(Some(prefs("ca11"))));
         let mut screen = Screen::new();
-        let pressed = screen.click(&view(&sidebar, &network), "À direita da tabela");
+        let pressed = screen.click(&view(&sidebar, &network), "À direita");
         assert_eq!(pressed, Some(SettingsAction::Placement(DetailPlacement::Right)));
         network.set_placement(DetailPlacement::Right);
-        assert!(screen.marked(&view(&sidebar, &network)).contains(&"À direita da tabela".to_string()));
+        assert!(screen.marked(&view(&sidebar, &network)).contains(&"À direita".to_string()));
         network.set_placement(DetailPlacement::Bottom); // what "Detalhes embaixo" does
-        assert!(screen.marked(&view(&sidebar, &network)).contains(&"Embaixo da tabela".to_string()));
+        assert!(screen.marked(&view(&sidebar, &network)).contains(&"Embaixo".to_string()));
     }
 
     #[test]
@@ -282,7 +300,8 @@ mod tests {
         sidebar.set_mode(SidebarMode::Collapsed, 1.0);
         network.set_placement(DetailPlacement::Right);
         assert_eq!((sidebar.mode(), network.placement()), (SidebarMode::Collapsed, DetailPlacement::Right));
-        let shown = |screen: &Screen| screen.texts.iter().filter(|t| t.starts_with("Não foi possível salvar")).count();
+        let shown =
+            |screen: &Screen| screen.texts.iter().filter(|(t, _)| t.starts_with("Não foi possível salvar")).count();
         let mut screen = Screen::new();
         screen.marked(&view(&sidebar, &network));
         assert_eq!(shown(&screen), 2, "{:?}", screen.texts);
@@ -304,15 +323,83 @@ mod tests {
         let mut v = view(&Sidebar::new(None), &NetworkPanel::default());
         v.update_unavailable = Some("Atualização indisponível: teste.".into());
         let mut screen = Screen::new();
-        assert_eq!(screen.marked(&v), ["Instalar automaticamente", "Expandido", "Embaixo da tabela"]);
+        assert_eq!(screen.marked(&v), ["Expandido", "Embaixo", "Instalar automaticamente"]);
         assert_eq!(screen.options.len(), 7);
-        assert!(screen.texts.iter().any(|t| t == "Atualização indisponível: teste."));
+        assert!(screen.texts.iter().any(|(t, _)| t == "Atualização indisponível: teste."));
         assert_eq!(screen.click(&v, "Só avisar"), Some(SettingsAction::Policy(UpdatePolicy::Notify)));
-        // Three Tabs reach the third option: the descriptions are no stops of their own.
-        for _ in 0..3 {
+        // Seven Tabs reach the seventh option: the descriptions are no stops of their own.
+        for _ in 0..7 {
             screen.key(&v, egui::Key::Tab);
         }
         assert_eq!(screen.key(&v, egui::Key::Space), Some(SettingsAction::Policy(UpdatePolicy::Manual)));
         assert_eq!(screen.key(&v, egui::Key::Enter), Some(SettingsAction::Policy(UpdatePolicy::Manual)));
+    }
+
+    #[test]
+    fn spec_0042_ca_01_sections_come_in_order() {
+        let mut screen = Screen::new();
+        screen.marked(&view(&Sidebar::new(None), &NetworkPanel::default()));
+        let top = |title| screen.text(title).top();
+        assert!(top("Interface") < top("Requisições") && top("Requisições") < top("Atualizações"));
+        assert!(!screen.texts.iter().any(|(t, _)| t == "Quando houver uma versão nova"));
+    }
+
+    #[test]
+    fn spec_0042_ca_02_controls_sit_right_of_the_text_and_end_together() {
+        let mut screen = Screen::new();
+        screen.marked(&view(&Sidebar::new(None), &NetworkPanel::default()));
+        for (name, description, first) in [
+            ("Menu lateral", "Recolhido mostra só os ícones.", "Expandido"),
+            ("Detalhes da requisição", "Onde o painel de detalhes aparece na tela de Requisições.", "Embaixo"),
+        ] {
+            let text = screen.text(name).union(screen.text(description));
+            let control = screen.option(first);
+            assert!(text.right() < control.left(), "{name}: {text:?} {control:?}");
+            assert!(control.top() < text.bottom() && text.top() < control.bottom(), "{name}: not on the same row");
+        }
+        let ends = (screen.option("Recolhido").right(), screen.option("À direita").right());
+        assert!((ends.0 - ends.1).abs() < 0.5, "{ends:?}");
+    }
+
+    #[test]
+    fn spec_0042_ca_04_segments_work_by_keyboard_as_exclusive_options() {
+        let v = view(&Sidebar::new(None), &NetworkPanel::default());
+        let mut screen = Screen::new();
+        // `options` holds only what a screen reader gets as a radio button.
+        assert_eq!(screen.marked(&v), ["Expandido", "Embaixo", "Instalar automaticamente"]);
+        for _ in 0..2 {
+            screen.key(&v, egui::Key::Tab);
+        }
+        assert_eq!(screen.key(&v, egui::Key::Space), Some(SettingsAction::Sidebar(SidebarMode::Collapsed)));
+        for _ in 0..2 {
+            screen.key(&v, egui::Key::Tab);
+        }
+        assert_eq!(screen.key(&v, egui::Key::Enter), Some(SettingsAction::Placement(DetailPlacement::Right)));
+    }
+
+    #[test]
+    fn spec_0042_ca_05_messages_show_in_the_panel_of_their_setting() {
+        let mut v = view(&Sidebar::new(None), &NetworkPanel::default());
+        v.sidebar.unsaved = Some("disco cheio".into());
+        v.update_unavailable = Some("Atualização indisponível: teste.".into());
+        let mut screen = Screen::new();
+        screen.marked(&v);
+        let unsaved = screen.text(&unsaved_line("disco cheio"));
+        assert!(screen.text("Recolhido mostra só os ícones.").bottom() <= unsaved.top());
+        assert!(unsaved.bottom() < screen.text("Requisições").top());
+        assert!(screen.option("Não buscar").bottom() < screen.text("Atualização indisponível: teste.").top());
+    }
+
+    #[test]
+    fn spec_0042_ca_06_everything_fits_the_smallest_window() {
+        let mut v = view(&Sidebar::new(None), &NetworkPanel::default());
+        v.sidebar.unsaved = Some("um motivo comprido o bastante para precisar de mais de uma linha ".repeat(3));
+        let mut screen = Screen::new();
+        screen.marked(&v);
+        let width = 960.0 - theme::SIDEBAR_WIDTH;
+        let texts = screen.texts.iter().map(|(t, r)| (t, r));
+        for (name, rect) in texts.chain(screen.options.iter().map(|(n, _, r)| (n, r))) {
+            assert!(rect.left() >= 0.0 && rect.right() <= width, "{name}: {rect:?}");
+        }
     }
 }
