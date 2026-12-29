@@ -31,9 +31,9 @@ Baixe a versão mais recente na [página de Releases](../../releases/latest).
 | Arquivo | O que é | Versão mais recente |
 | --- | --- | --- |
 | `Flask-<versão>.dmg` | O app Flask para macOS 12 ou mais novo, em Apple Silicon | [Flask-0.1.6.dmg](../../releases/download/v0.1.6/Flask-0.1.6.dmg) |
-| `flask-bridge-<versão>.vsix` | A extensão **Flask Bridge** para VS Code 1.90 ou mais novo | [flask-bridge-0.1.1.vsix](../../releases/download/v0.1.2/flask-bridge-0.1.1.vsix) |
+| `flask-bridge-<versão>.vsix` | A extensão **Flask Bridge** para VS Code 1.90 ou mais novo | [flask-bridge-0.1.1.vsix](../../releases/download/v0.1.6/flask-bridge-0.1.1.vsix) |
 
-Você precisa dos dois. O `.vsix` só vem anexado nas releases em que a extensão mudou: se a release mais recente não tiver o arquivo, use o da release anterior que tiver.
+Você precisa dos dois. A versão da extensão é independente da versão do app: se o número do `.vsix` não mudou, não é preciso reinstalar a extensão.
 
 1. Abra o `.dmg` e arraste o **Flask** para **Aplicações**.
 2. Instale a extensão no VS Code:
@@ -185,7 +185,7 @@ make setup
 | `make test` | Testes do app (unitários e de integração) e da extensão |
 | `make check` | `clippy` e testes |
 | `make dmg` | Gera `apps/flask/target/dist/Flask-<versão>.dmg` (assina se `FLASK_SIGN_IDENTITY` estiver definido) |
-| `make release` | Gera o `.dmg` (e o `.vsix`, se a extensão mudou), cria a tag `v<versão>` e publica a release com o `gh` |
+| `make release` | Gera o `.dmg` e o `.vsix`, cria a tag `v<versão>` e publica a release com o `gh` |
 
 `make help` lista todos os comandos.
 

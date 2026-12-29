@@ -46,7 +46,7 @@ test-app: ## Testes do app (unitários + integração contra VM Service e bridge
 dmg: ## Gera target/dist/Flask-<versão>.dmg (assina se FLASK_SIGN_IDENTITY estiver definido)
 	$(APP)/packaging/macos/build-dmg.sh
 
-release: ## Builda o .dmg (e o .vsix se a extensão mudou), cria a tag v<versão> e publica a release (gh)
+release: ## Builda o .dmg e o .vsix, cria a tag v<versão> e publica a release (gh)
 	scripts/release.sh
 
 test-ext: ## Testes da extensão (vitest)
