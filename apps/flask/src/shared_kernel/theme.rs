@@ -690,10 +690,11 @@ pub fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool, badge: Opt
 
 /// One option of an exclusive set, the current one with an amber dot; the description under it is
 /// part of the target but not a second stop for Tab. Returns true when pressed.
-pub fn radio(ui: &mut egui::Ui, on: bool, label: &str, description: Option<&str>) -> bool {
+pub fn radio(ui: &mut egui::Ui, on: bool, label: &str, description: &str) -> bool {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.spacing_mut().icon_spacing = 8.0;
+        ui.spacing_mut().interact_size.y = 20.0; // the description sits right under its label
         let w = &mut ui.visuals_mut().widgets;
         w.inactive.bg_stroke.color = CONTROL_STROKE; // the ring alone identifies the control
         for state in [&mut w.inactive, &mut w.hovered, &mut w.active] {
@@ -701,17 +702,74 @@ pub fn radio(ui: &mut egui::Ui, on: bool, label: &str, description: Option<&str>
         }
         let text = RichText::new(label).size(13.0).color(if on { HEADING } else { TEXT });
         let mut pressed = ui.radio(on, text).clicked();
-        if let Some(d) = description {
-            ui.horizontal_top(|ui| {
-                ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
-                let text = RichText::new(d).size(12.0).line_height(Some(18.0)).color(MUTED);
-                let line = egui::Label::new(text).wrap().selectable(false).sense(egui::Sense::CLICK);
-                pressed |= ui.add(line).clicked();
-            });
-        }
+        ui.horizontal_top(|ui| {
+            ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
+            let text = RichText::new(description).size(12.0).line_height(Some(18.0)).color(MUTED);
+            let line = egui::Label::new(text).wrap().selectable(false).sense(egui::Sense::CLICK);
+            pressed |= ui.add(line).clicked();
+        });
         pressed
     })
     .inner
+}
+
+const SEGMENT_PAD: f32 = 12.0;
+const SEGMENT_GAP: f32 = 2.0;
+const SEGMENT_HEIGHT: f32 = 26.0;
+/// Hairline plus the well around the segments, on each side.
+const SEGMENTED_EDGE: f32 = 3.0;
+
+fn segment_width(ui: &egui::Ui, label: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    ui.painter().layout_no_wrap(label.to_owned(), font, TEXT).size().x.ceil() + 2.0 * SEGMENT_PAD
+}
+
+/// Width [`segmented`] takes, for a row that places it against the right edge.
+pub fn segmented_width<T>(ui: &egui::Ui, options: &[(T, &str)]) -> f32 {
+    let gaps = SEGMENT_GAP * options.len().saturating_sub(1) as f32;
+    options.iter().map(|(_, label)| segment_width(ui, label)).sum::<f32>() + gaps + 2.0 * SEGMENTED_EDGE
+}
+
+/// Short exclusive options side by side in a well, the current one raised with the selection tint and
+/// an outline. Returns the option pressed.
+pub fn segmented<T: Copy + PartialEq>(ui: &mut egui::Ui, options: &[(T, &str)], current: T) -> Option<T> {
+    let mut pressed = None;
+    let frame = Frame::new()
+        .fill(WELL)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(CornerRadius::same(RADIUS_PANEL))
+        .inner_margin(Margin::same(2));
+    frame.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = SEGMENT_GAP;
+            ui.spacing_mut().interact_size.y = SEGMENT_HEIGHT; // the row is no taller than its segments
+            for &(value, label) in options {
+                let on = value == current;
+                let width = segment_width(ui, label);
+                let r = ui
+                    .scope(|ui| {
+                        // Not `Button::fill`/`stroke`: those would also hide the amber focus edge.
+                        let w = &mut ui.visuals_mut().widgets;
+                        let edge = if on { Stroke::new(1.0_f32, BLUE.gamma_multiply(0.4)) } else { Stroke::NONE };
+                        w.inactive.bg_stroke = edge;
+                        w.hovered.bg_stroke = edge;
+                        w.inactive.weak_bg_fill = if on { SELECTED } else { Color32::TRANSPARENT };
+                        if on {
+                            w.hovered.weak_bg_fill = SELECTED;
+                            w.active.weak_bg_fill = SELECTED;
+                        }
+                        let text = RichText::new(label).color(if on { HEADING } else { TEXT_SOFT });
+                        ui.add_sized([width, SEGMENT_HEIGHT], egui::Button::new(text))
+                    })
+                    .inner;
+                r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, ui.is_enabled(), on, label));
+                if r.clicked() {
+                    pressed = Some(value);
+                }
+            }
+        });
+    });
+    pressed
 }
 
 /// Settings row: label on the left, an on/off switch on the right. Clicking anywhere on the row toggles.

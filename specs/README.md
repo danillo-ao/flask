@@ -53,7 +53,8 @@ Este índice **não** é imutável: atualize-o no mesmo PR que cria uma spec ou 
 | [SPEC-0038](SPEC-0038-network-group-header-band.md) | Cabeçalho de grupo destacado na tabela de requisições | Network | Implementada | 0036 | — |
 | [SPEC-0039](SPEC-0039-collapsible-sidebar.md) | Recolher o menu lateral até os ícones | Session | Implementada | 0002, 0035 | 0040, 0041 |
 | [SPEC-0040](SPEC-0040-floating-app-picker.md) | Seletor flutuante de apps | Session | Implementada | 0002, 0026, 0039 | — |
-| [SPEC-0041](SPEC-0041-settings-tab.md) | Aba Configurações | Settings | Implementada | 0034, 0035, 0039 | — |
+| [SPEC-0041](SPEC-0041-settings-tab.md) | Aba Configurações | Settings | Implementada | 0034, 0035, 0039 | 0042 |
+| [SPEC-0042](SPEC-0042-settings-tab-layout.md) | Aba Configurações em painéis por seção | Settings | Implementada | 0041 | — |
 
 ## Ordem sugerida de implementação
 
