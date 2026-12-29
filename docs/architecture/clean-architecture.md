@@ -43,7 +43,7 @@ Proibições explícitas:
 ```
 apps/flask/
 ├── Cargo.toml
-├── packaging/macos/              # Info.plist e build-dmg.sh (.app, assinatura, notarização, .dmg)
+├── packaging/macos/              # Info.plist, build-dmg.sh (.app, assinatura, notarização, .dmg) e dmg-background.swift (fundo da janela de instalação)
 ├── src/
 │   ├── main.rs                   # só chama bootstrap::run()
 │   ├── lib.rs

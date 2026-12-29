@@ -38,8 +38,9 @@ use crate::contexts::session::application::{SessionService, SessionsSnapshot, Vm
 use crate::contexts::session::infrastructure::VmServiceGatewayImpl;
 use crate::contexts::session::presentation as session_ui;
 use crate::contexts::session::public::{BuildMode, SessionStatus};
+use crate::contexts::settings::presentation as settings_ui;
 use crate::contexts::update::application::UpdateService;
-use crate::contexts::update::domain::AppVersion;
+use crate::contexts::update::domain::{AppVersion, UpdateState};
 use crate::contexts::update::infrastructure::{BundleInstaller, GithubReleaseFeed};
 use crate::contexts::update::presentation as about_ui;
 use crate::shared_kernel::{AtomicFile, EventBus, LocalAppendFile, Preferences, SystemClock, theme};
@@ -65,6 +66,11 @@ struct Services {
     deep_links: Arc<DeepLinksService>,
     call_stack: Arc<CallStackService>,
     update: Arc<UpdateService>,
+}
+
+/// `preferences.json`, in the same folder as `bridge.json`.
+fn preferences() -> Option<Preferences> {
+    FileDiscoveryStore::default_dir().ok().map(|d| Preferences::new(d.join("preferences.json")))
 }
 
 /// Wires every context to the bus and starts the bridge.
@@ -120,6 +126,7 @@ async fn compose() -> Result<Services, String> {
         Arc::new(SystemClock),
         running,
         &exe,
+        preferences(),
     );
     // Subscribers first, so no event published by the bridge is missed.
     sessions.start();
@@ -133,7 +140,7 @@ async fn compose() -> Result<Services, String> {
     call_stack.start();
     launcher.start();
     bridge.start().await?;
-    update.start(); // once per opening (SPEC-0035 CA-05)
+    update.start(); // once per opening, if the policy allows (SPEC-0035 CA-05, SPEC-0041 CA-04)
     Ok(Services {
         bridge,
         launcher,
@@ -165,6 +172,7 @@ enum Tab {
     DeepLinks,
     CallStack,
     Bridge,
+    Settings,
     About,
 }
 
@@ -189,7 +197,7 @@ struct FlaskApp {
 
 impl Tab {
     /// In groups: the running app, its performance, its UI, the project, the link to VS Code, Flask itself.
-    const ALL: [(Tab, &'static str, theme::Icon); 12] = [
+    const ALL: [(Tab, &'static str, theme::Icon); 13] = [
         (Tab::Console, "Debug console", theme::Icon::Terminal),
         (Tab::Network, "Requisições", theme::Icon::Network),
         (Tab::CallStack, "Call Stack", theme::Icon::Layers),
@@ -201,6 +209,7 @@ impl Tab {
         (Tab::AppSize, "App Size", theme::Icon::Package),
         (Tab::DeepLinks, "Deep Links", theme::Icon::Link),
         (Tab::Bridge, "VS Code Bridge", theme::Icon::Link),
+        (Tab::Settings, "Configurações", theme::Icon::Settings),
         (Tab::About, "Sobre", theme::Icon::Info),
     ];
     /// Index of the first destination of each group after the first.
@@ -263,7 +272,7 @@ impl FlaskApp {
                     brand.label(theme::small("debug tool"));
                 }
             });
-        let restart_pending = about_ui::needs_restart(&self.svc.update.view().state);
+        let update_badge = about_ui::nav_badge(&self.svc.update.view().state);
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 12)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -275,13 +284,35 @@ impl FlaskApp {
                         ui.painter().hline(x, y, egui::Stroke::new(1.0_f32, theme::BORDER));
                         ui.add_space(8.0);
                     }
-                    let badge = (tab == Tab::About && restart_pending).then_some(about_ui::NAV_HINT);
+                    let badge = update_badge.filter(|_| tab == Tab::About);
                     if theme::nav_item(ui, icon, label, self.tab == tab, badge, collapse) {
                         self.tab = tab;
                     }
                 }
             });
         });
+    }
+}
+
+impl FlaskApp {
+    /// The "Configurações" tab (SPEC-0041): each value is read from and changed in its owner.
+    fn settings(&mut self, ui: &mut egui::Ui, now: f64) {
+        use settings_ui::{Current, SettingsAction, SettingsView};
+        let update = self.svc.update.view();
+        let unavailable = matches!(update.state, UpdateState::Unavailable(_));
+        let view = SettingsView {
+            update_unavailable: unavailable.then(|| about_ui::status_line(&update.state)),
+            policy: Current { value: update.policy, unsaved: update.policy_unsaved },
+            sidebar: Current { value: self.sidebar.mode(), unsaved: self.sidebar.unsaved().map(str::to_owned) },
+            placement: Current { value: self.network.placement(), unsaved: self.network.unsaved().map(str::to_owned) },
+        };
+        let Some(action) = settings_ui::show(ui, &view) else { return };
+        match action {
+            SettingsAction::Policy(policy) => self.svc.update.set_policy(policy),
+            SettingsAction::Sidebar(mode) => self.sidebar.set_mode(mode, now),
+            SettingsAction::Placement(placement) => self.network.set_placement(placement),
+        }
+        ui.ctx().request_repaint(); // the choice shows on the next frame
     }
 }
 
@@ -345,6 +376,7 @@ impl eframe::App for FlaskApp {
                 let connected = snap.sessions.iter().any(|s| s.status == SessionStatus::Connected);
                 match about_ui::show(ui, &self.svc.update.view(), connected) {
                     Some(about_ui::AboutAction::Check) => self.svc.update.check(),
+                    Some(about_ui::AboutAction::Install) => self.svc.update.install(),
                     Some(about_ui::AboutAction::Restart) => match self.svc.update.restart() {
                         Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close), // `on_exit` still runs
                         Err(e) => eprintln!("Flask não conseguiu agendar o reinício: {e}"),
@@ -352,6 +384,9 @@ impl eframe::App for FlaskApp {
                     None => {}
                 }
                 return;
+            }
+            if self.tab == Tab::Settings {
+                return self.settings(ui, now); // Flask's own, no session (SPEC-0041)
             }
             if self.tab == Tab::AppSize {
                 return self.app_size.show(ui, &self.svc.app_size); // works on local files, no session (SPEC-0013)
@@ -413,7 +448,7 @@ impl eframe::App for FlaskApp {
                     let debug = active.is_some_and(|s| s.build_mode == Some(BuildMode::Debug));
                     self.accessibility.show(ui, &self.svc.accessibility, id, debug);
                 }
-                Tab::AppSize | Tab::DeepLinks | Tab::Bridge | Tab::About => {}
+                Tab::AppSize | Tab::DeepLinks | Tab::Bridge | Tab::Settings | Tab::About => {}
                 Tab::CallStack => self.call_stack.show(ui, &self.svc.call_stack, id),
                 Tab::Cpu => {
                     let debug = active.is_some_and(|s| s.build_mode == Some(BuildMode::Debug));
@@ -461,13 +496,12 @@ pub fn run() -> eframe::Result {
         options,
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
-            let prefs = || FileDiscoveryStore::default_dir().ok().map(|d| Preferences::new(d.join("preferences.json")));
             Ok(Box::new(FlaskApp {
                 svc,
                 rt,
                 tab: Tab::Console,
                 console: ConsolePanel::default(),
-                network: NetworkPanel::new(prefs()),
+                network: NetworkPanel::new(preferences()),
                 cpu: CpuPanel::default(),
                 memory: MemoryPanel::default(),
                 performance: PerformancePanel::default(),
@@ -478,8 +512,20 @@ pub fn run() -> eframe::Result {
                 call_stack: CallStackPanel::default(),
                 bridge: bridge_ui::BridgePanel::default(),
                 launch: bridge_ui::LaunchPanel::default(),
-                sidebar: session_ui::Sidebar::new(prefs()),
+                sidebar: session_ui::Sidebar::new(preferences()),
             }))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spec_0041_ca_13_settings_is_the_one_before_last_in_the_group_of_about() {
+        let labels = Tab::ALL.map(|(_, label, _)| label);
+        assert_eq!(labels[labels.len() - 2..], ["Configurações", "Sobre"]);
+        assert_eq!(*Tab::GROUP_STARTS.last().unwrap(), labels.len() - 2);
+    }
 }

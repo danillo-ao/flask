@@ -1,4 +1,5 @@
-//! Modelo do contexto Update (SPEC-0035): versão do Flask, release publicada e o agregado `Update`.
+//! Modelo do contexto Update (SPEC-0035, SPEC-0041): versão do Flask, release publicada, política de
+//! atualização e o agregado `Update`.
 use std::path::{Path, PathBuf};
 
 /// `MAJOR.MINOR.PATCH`; the derived order is numeric, field by field.
@@ -34,6 +35,37 @@ pub struct PublishedRelease {
     pub sha256: String,
 }
 
+/// What Flask does by itself with new versions (SPEC-0041).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpdatePolicy {
+    /// Checks on open and installs.
+    #[default]
+    Automatic,
+    /// Checks on open and waits for the user to install.
+    Notify,
+    /// Checks only when the user asks, and waits for the user to install.
+    Manual,
+}
+
+impl UpdatePolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::Notify => "notify",
+            Self::Manual => "manual",
+        }
+    }
+
+    /// Anything unknown or missing is the default, automatic.
+    pub fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some("notify") => Self::Notify,
+            Some("manual") => Self::Manual,
+            _ => Self::Automatic,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateState {
     /// Flask cannot replace itself where it runs. Terminal.
@@ -42,6 +74,10 @@ pub enum UpdateState {
     Checking,
     UpToDate {
         checked_at: i64,
+    },
+    /// A newer version waits for the user to install it (SPEC-0041).
+    Available {
+        release: PublishedRelease,
     },
     Installing {
         version: AppVersion,
@@ -61,11 +97,12 @@ pub enum UpdateState {
 pub struct Update {
     running: AppVersion,
     state: UpdateState,
+    pub policy: UpdatePolicy,
 }
 
 impl Update {
-    pub fn new(running: AppVersion, unavailable: Option<String>) -> Self {
-        Self { running, state: unavailable.map_or(UpdateState::Idle, UpdateState::Unavailable) }
+    pub fn new(running: AppVersion, unavailable: Option<String>, policy: UpdatePolicy) -> Self {
+        Self { running, state: unavailable.map_or(UpdateState::Idle, UpdateState::Unavailable), policy }
     }
 
     pub fn running(&self) -> AppVersion {
@@ -80,7 +117,7 @@ impl Update {
     pub fn begin_check(&mut self) -> bool {
         use UpdateState::*;
         match self.state {
-            Unavailable(_) | Checking | Installing { .. } | ReadyToRestart { .. } => false,
+            Unavailable(_) | Checking | Available { .. } | Installing { .. } | ReadyToRestart { .. } => false,
             Idle | UpToDate { .. } | Failed { .. } => {
                 self.state = Checking;
                 true
@@ -88,15 +125,23 @@ impl Update {
         }
     }
 
-    /// The published version arrived; true when it must be installed (strictly newer only).
-    pub fn release_found(&mut self, published: AppVersion, now_ms: i64) -> bool {
-        let newer = published > self.running;
-        self.state = if newer {
-            UpdateState::Installing { version: published }
-        } else {
-            UpdateState::UpToDate { checked_at: now_ms }
-        };
-        newer
+    /// The published release arrived. A strictly newer one is installed or offered by the policy of
+    /// this moment (SPEC-0041 CA-07); returns it when it must be installed now.
+    pub fn release_found(&mut self, release: PublishedRelease, now_ms: i64) -> Option<PublishedRelease> {
+        if release.version <= self.running {
+            self.state = UpdateState::UpToDate { checked_at: now_ms };
+            return None;
+        }
+        self.state = UpdateState::Available { release };
+        if self.policy == UpdatePolicy::Automatic { self.begin_install() } else { None }
+    }
+
+    /// Takes the available release to install it; `None` when there is none waiting.
+    pub fn begin_install(&mut self) -> Option<PublishedRelease> {
+        let UpdateState::Available { release } = &self.state else { return None };
+        let release = release.clone();
+        self.state = UpdateState::Installing { version: release.version };
+        Some(release)
     }
 
     pub fn installed(&mut self) {
@@ -149,6 +194,10 @@ mod tests {
         AppVersion { major, minor, patch }
     }
 
+    fn release(version: AppVersion) -> PublishedRelease {
+        PublishedRelease { version, dmg_url: String::new(), sha256: String::new() }
+    }
+
     #[test]
     fn spec_0035_ca_01_reads_versions_and_orders_them_numerically() {
         assert_eq!(AppVersion::parse("v0.2.0"), Some(v(0, 2, 0)));
@@ -183,23 +232,23 @@ mod tests {
 
     #[test]
     fn spec_0035_ca_08_no_second_check_while_busy_or_terminal() {
-        let mut u = Update::new(v(0, 1, 0), None);
+        let mut u = Update::new(v(0, 1, 0), None, UpdatePolicy::Automatic);
         assert!(u.begin_check());
         assert!(!u.begin_check()); // Checking
-        assert!(u.release_found(v(0, 2, 0), 1));
+        assert!(u.release_found(release(v(0, 2, 0)), 1).is_some());
         assert!(!u.begin_check()); // Installing
         u.installed();
         assert_eq!(u.state(), &UpdateState::ReadyToRestart { version: v(0, 2, 0) });
         assert!(!u.begin_check());
-        assert!(!Update::new(v(0, 1, 0), Some(NOT_IN_APP.into())).begin_check());
+        assert!(!Update::new(v(0, 1, 0), Some(NOT_IN_APP.into()), UpdatePolicy::Automatic).begin_check());
     }
 
     #[test]
     fn spec_0035_ca_06_only_a_strictly_newer_release_is_installed() {
-        let mut u = Update::new(v(0, 1, 0), None);
+        let mut u = Update::new(v(0, 1, 0), None, UpdatePolicy::Automatic);
         for published in [v(0, 1, 0), v(0, 0, 9)] {
             assert!(u.begin_check());
-            assert!(!u.release_found(published, 7));
+            assert_eq!(u.release_found(release(published), 7), None);
             assert_eq!(u.state(), &UpdateState::UpToDate { checked_at: 7 });
         }
         u.failed("x".into(), 8);

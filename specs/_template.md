@@ -3,7 +3,7 @@
 | Campo | Valor |
 |---|---|
 | Status | Proposta |
-| Contexto | Bridge \| Session \| Console \| Network \| CPU Profiler \| Memory \| Performance \| Inspector \| Accessibility \| App Size \| Deep Links \| DTD \| Shared Preferences \| Call Stack \| Overview \| Update |
+| Contexto | Bridge \| Session \| Console \| Network \| CPU Profiler \| Memory \| Performance \| Inspector \| Accessibility \| App Size \| Deep Links \| DTD \| Shared Preferences \| Call Stack \| Overview \| Update \| Settings |
 | Criada em | AAAA-MM-DD |
 | Depende de | — |
 | Altera | — |

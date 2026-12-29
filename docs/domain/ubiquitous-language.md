@@ -96,4 +96,6 @@ Glossário único do projeto. Docs, specs, código, interface e conversas usam e
 | Versão do Flask | `AppVersion` | Update | Versão `MAJOR.MINOR.PATCH` do Flask, igual à do `Cargo.toml` e à tag `v<versão>` da release ([SPEC-0035](../../specs/SPEC-0035-about-and-self-update.md)). |
 | Release publicada | `PublishedRelease` | Update | A release mais recente do repositório do Flask no GitHub: versão, URL do `Flask-<versão>.dmg` e o SHA-256 desse anexo. |
 | Atualização | `Update` | Update | Estado da busca e da instalação de uma versão nova durante uma execução do Flask. |
+| Configuração | `Setting` | Settings | Escolha do usuário sobre o comportamento do próprio Flask, gravada em `preferences.json`. Não confundir com `Preference`, que é do app inspecionado ([SPEC-0041](../../specs/SPEC-0041-settings-tab.md)). |
+| Política de atualização | `UpdatePolicy` | Update | O que o Flask faz sozinho com versões novas: instala (`Automatic`), só avisa (`Notify`) ou nem busca (`Manual`) ([SPEC-0041](../../specs/SPEC-0041-settings-tab.md)). |
 | Controle de execução | — | Session | Pause, resume, step, breakpoints e kill. **Exclusivo do VS Code.** O Flask nunca o exerce. |

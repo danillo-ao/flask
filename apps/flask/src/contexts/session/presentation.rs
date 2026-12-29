@@ -57,6 +57,8 @@ pub struct Sidebar {
     mode: SidebarMode,
     /// Where the choice is kept between launches; `None` keeps it for this run only.
     prefs: Option<Preferences>,
+    /// Why the last choice was not saved, if it was not (SPEC-0041).
+    unsaved: Option<String>,
     /// Progress at the last toggle and when it happened (s): the width eases from there to the
     /// mode's end, so a click mid-way turns back from the current width.
     from: f32,
@@ -69,11 +71,17 @@ impl Sidebar {
     pub fn new(prefs: Option<Preferences>) -> Self {
         let mode =
             SidebarMode::parse(prefs.as_ref().and_then(|p| p.get(SidebarMode::SECTION, SidebarMode::KEY)).as_deref());
-        Self { mode, prefs, from: mode.end(), since: 0.0, picker: AppPicker::default() } // opens at its width, without animating
+        // Opens at its width, without animating.
+        Self { mode, prefs, unsaved: None, from: mode.end(), since: 0.0, picker: AppPicker::default() }
     }
 
     pub fn mode(&self) -> SidebarMode {
         self.mode
+    }
+
+    /// Why the last choice was not saved, if it was not.
+    pub fn unsaved(&self) -> Option<&str> {
+        self.unsaved.as_deref()
     }
 
     /// Collapse progress at `now` (s): 0 expanded, 1 collapsed, exactly the end once settled.
@@ -96,9 +104,18 @@ impl Sidebar {
             SidebarMode::Expanded => SidebarMode::Collapsed,
             SidebarMode::Collapsed => SidebarMode::Expanded,
         };
-        if let Some(prefs) = &self.prefs {
-            let _ = prefs.set(SidebarMode::SECTION, SidebarMode::KEY, self.mode.as_str());
-        }
+        self.save();
+    }
+
+    /// The choice made in "Configurações" (SPEC-0041): animates like the toggle; the mode already in
+    /// force is only saved again.
+    pub fn set_mode(&mut self, mode: SidebarMode, now: f64) {
+        if mode == self.mode { self.save() } else { self.toggle(now) }
+    }
+
+    fn save(&mut self) {
+        let set = |p: &Preferences| p.set(SidebarMode::SECTION, SidebarMode::KEY, self.mode.as_str()).err();
+        self.unsaved = self.prefs.as_ref().and_then(set);
     }
 }
 

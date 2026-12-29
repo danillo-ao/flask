@@ -116,6 +116,7 @@ Contextos cujas specs ainda estão em `Proposta`. Entram no mapa acima quando a 
 | Shared Preferences | Leitura e edição de preferências do app alvo | `PreferenceStore` | [SPEC-0016](../../specs/SPEC-0016-shared-preferences.md) |
 | Call Stack | Stack e variáveis de isolates pausados pelo VS Code | `PausedIsolates` | [SPEC-0017](../../specs/SPEC-0017-call-stack.md) |
 | Update | Versão do Flask, busca da release publicada e troca do próprio bundle; não usa sessão | `Update` | [SPEC-0035](../../specs/SPEC-0035-about-and-self-update.md) |
+| Settings | Aba que reúne as configurações do Flask; cada uma pertence ao contexto que a usa; não usa sessão | — | [SPEC-0041](../../specs/SPEC-0041-settings-tab.md) |
 
 Performance (SPEC-0010) e Console (SPEC-0011) já existem e ganham specs que os alteram.
 
